@@ -89,7 +89,7 @@ def _patch_slowapi_starlette_compat() -> None:
 
     _original_inject = _Limiter._inject_headers  # type: ignore[attr-defined]
 
-    def _safe_inject(response, rate_limit, *args, **kwargs):
+    def _safe_inject(self, response, rate_limit, *args, **kwargs):
         try:
             from starlette.responses import Response as _StarletteResponse
 
@@ -100,7 +100,7 @@ def _patch_slowapi_starlette_compat() -> None:
                 return response
         except Exception:
             return response
-        return _original_inject(response, rate_limit, *args, **kwargs)
+        return _original_inject(self, response, rate_limit, *args, **kwargs)
 
     _Limiter._inject_headers = _safe_inject  # type: ignore[attr-defined]
 
