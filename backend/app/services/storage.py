@@ -23,7 +23,6 @@ a duplicate. This makes re-processing idempotent across Celery retries.
 from __future__ import annotations
 
 import hashlib
-import os
 import time
 from pathlib import Path, PurePath
 from typing import Any, Dict, List, Optional
@@ -84,11 +83,7 @@ class _LocalStore:
         self.root = Path(root)
 
     def _full_path(self, key: str) -> Path:
-        if key.startswith("satellite_products/"):
-            rel = key[len("satellite_products/") :]
-        else:
-            rel = key
-        return self.root / "object_store" / rel
+        return self.root / "object_store" / key
 
     def put(
         self,
@@ -119,14 +114,12 @@ class _LocalStore:
 
     def list(self, prefix: str = "") -> List[str]:
         object_root = self.root / "object_store"
-        key_prefix = "satellite_products/"
         if not object_root.is_dir():
             return []
         out: List[str] = []
         for p in object_root.rglob("*"):
             if p.is_file():
-                rel = p.relative_to(object_root)
-                key = f"{key_prefix}{str(rel).replace(os.sep, '/')}"
+                key = p.relative_to(object_root).as_posix()
                 if key.startswith(prefix):
                     out.append(key)
         return sorted(out)
