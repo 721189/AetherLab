@@ -48,3 +48,12 @@ def test_readiness_succeeds_when_required_dependencies_are_available(
         "status": "ready",
         "dependencies": {"database": "connected", "redis": "connected"},
     }
+
+
+
+def test_http_middleware_stack_returns_callable_response_and_request_id(client):
+    response = client.get("/health/live", headers={"x-request-id": "middleware-smoke-123"})
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"status": "ok"}
+    assert response.headers["x-request-id"] == "middleware-smoke-123"
