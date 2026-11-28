@@ -1,6 +1,6 @@
 """Service health-check endpoint."""
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -20,7 +20,11 @@ router = APIRouter(tags=["Health"])
     response_description="Overall service status and database connectivity",
 )
 @limiter.limit("60/minute")
-def health(request: Request, db: Session = Depends(get_db)):
+def health(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     """Liveness probe. Reports DB connectivity without crashing when the DB is down."""
     db_status = "unavailable"
     try:

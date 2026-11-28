@@ -1,5 +1,1 @@
-"""Rate limit / quota schemas (API envelope for quota status)."""
-
-from __future__ import annotations
-
-from datetime import datetime, timezone
+"""Rate-limit API schemas are not implemented; provider quotas are not enforced."""

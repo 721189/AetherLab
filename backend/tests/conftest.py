@@ -73,12 +73,13 @@ def client(override_get_db):
 
 @pytest.fixture(autouse=True)
 def disable_rate_limiting(override_get_db):
-    """Turn off slowapi limits for the whole test session.
+    """Disable limits by default; rate-limit contract tests opt in explicitly.
 
     Endpoints such as ``/auth/register`` are rate-limited (e.g. 3/minute) and
     the shared limiter uses in-memory storage keyed by a single TestClient
     remote address, so cumulative calls across many tests would otherwise hit
-    429. The limiter is a hard requirement in production; tests disable it.
+    429. Contract tests can enable the shared limiter themselves while keeping
+    the rest of the suite isolated.
     """
     app.state.limiter.enabled = False
     yield

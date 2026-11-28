@@ -83,7 +83,7 @@ The system uses a **defense-in-depth, layered backend** with a separate frontend
 | Database | [PostgreSQL 17](https://www.postgresql.org/) | Primary store |
 | Object storage | S3-compatible (configurable) | Satellite rasters / GeoTIFF / NetCDF (see `docs/storage.md`) |
 | Auth | [python-jose](https://python-jose.readthedocs.io/) + [passlib/bcrypt](https://passlib.readthedocs.io/) | JWT + password hashing |
-| Rate limiting | [slowapi](https://github.com/laurentS/slowapi) | Per-endpoint in-memory limits |
+| Rate limiting | [slowapi](https://github.com/laurentS/slowapi) | Per-endpoint, per-client-IP limits; Redis-backed in staging/production |
 | Task queue | [Celery](https://docs.celeryq.dev/) | Optional scheduled environmental ingestion |
 | AI SDK | [OpenAI SDK](https://github.com/openai/openai-python) | Behind a provider abstraction |
 | Server | [uvicorn](https://www.uvicorn.org/) | ASGI server |
@@ -283,7 +283,7 @@ The Next.js middleware validates `/dashboard/*` by forwarding cookies to the bac
 | **Access token** | Signed JWT (`HS256`), 30-min default lifetime |
 | **Refresh token** | Signed JWT with `type=refresh`, `family`, `jti` claims; **stored SHA-256 hashed**, never plaintext |
 | **Rotation + reuse detection** | Using a refresh token revokes it and issues a new one in the same family. **Replaying an already-rotated token revokes the entire family** (theft signal) |
-| **Rate limiting** | slowapi in-memory limits per endpoint (see rate limits below) |
+| **Rate limiting** | SlowAPI endpoint limits keyed by client IP; Redis is required in staging/production, with memory fallback only for development/testing |
 | **Tenancy** | Every project/agent/conversation is owner-scoped; cross-user access → `404` |
 | **Request IDs** | Every response carries `X-Request-ID` for tracing |
 | **Log redaction** | Secrets (`access_token`, `refresh_token`, `authorization`, keys) scrubbed from logs |
@@ -368,20 +368,38 @@ Provider-independent surface over the `SatelliteProvider` abstraction (nasa, cop
 
 ## 🚦 Rate Limiting
 
-Limits are enforced with **slowapi** (shared in-memory limiter, keyed by client IP):
+Limits are enforced with **SlowAPI**, keyed by client IP and request path:
 
 | Endpoint | Limit |
 |----------|-------|
-| Register | 3/minute |
-| Login | 5/minute |
-| Verify / Resend | 10 & 3 per minute |
+| Register / resend verification | 3/minute |
+| Login / browser login | 5/minute |
+| Email verification / logout | 10/minute |
 | Refresh | 5/minute |
 | Health | 60/minute |
+| Satellite scene search / metadata | 30/minute |
+| Satellite observation retrieval | 10/minute |
 | Default (all others) | 1000/hour |
 
-Responses include the structured `429` body `{ "detail": "Rate limit exceeded", "code": "rate_limit_exceeded" }`.
+Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`,
+`X-RateLimit-Reset`, and `Retry-After` headers. A `429` response includes the
+structured body `{ "detail": "Rate limit exceeded", "code": "rate_limit_exceeded", "retry_after": "<seconds>" }`.
 
-> Tests run with the limiter **disabled** (conftest autouse fixture) so the full 261-test suite never trips a per-IP cap.
+Redis is the shared rate-limit store when reachable. Staging and production
+refuse to start if Redis is unavailable; development and tests fall back to
+process-local memory, which does not share limits between replicas. If Redis
+becomes unavailable after startup, requests fail rather than silently
+switching to process-local quotas.
+
+These are request-abuse limits, not provider quotas. They are not keyed by
+user, organization, or provider, and they do not meter provider calls made by
+scheduled ingestion tasks. See
+[`docs/operations/rate-limiting.md`](docs/operations/rate-limiting.md) for
+current coverage and unresolved quota decisions.
+
+> Most tests run with the limiter **disabled** (conftest autouse fixture) to
+> avoid shared per-IP caps; focused rate-limit contract tests explicitly
+> re-enable it.
 >
 ### Evidence-grounded AI
 

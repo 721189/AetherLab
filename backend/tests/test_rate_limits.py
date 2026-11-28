@@ -1,642 +1,198 @@
-#!/usr/bin/env python
+"""Contract tests for the shared SlowAPI request limiter."""
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-"""Rate-limit-specific tests.
-
-Covers per-user provider quotas and request-rate limiting behavior.
-"""
-
-from __future__ import annotations
-
-import time
+from uuid import uuid4
 
 import pytest
-
-from app.core.rate_limiter import (
-    PerUserRateLimiter,
-    RateLimitExceededError,
-    check_provider_quota,
-    get_limiter_key,
-    get_rate_limit_headers,
-    limiter,
-)
-from app.models.user import User
-from app.schemas.rate_limit import ProviderQuota, ProviderQuotaStatus
-
-
-class TestLimiterKey:
-    def test_user_based_key(self):
-        user = User(id=1, email="a@example.com")
-        key = get_limiter_key(user, "provider_calls")
-        assert key == "user:1:provider_calls"
-
-    def test_unauthenticated_key(self):
-        key = get_limiter_key(None, "provider_calls")
-        assert key.startswith("anon:")
-
-    def test_various_resources(self):
-        user = User(id=42, email="u@example.com")
-        assert get_limiter_key(user, "llm_tokens") == "user:42:llm_tokens"
-        assert get_limiter_key(user, "satellite_jobs") == "user:42:satellite_jobs"
-        assert get_limiter_key(user, "storage_bytes") == "user:42:storage_bytes"
-
-
-class TestPerUserRateLimiter:
-    def test_basic_allowance(self):
-        limiter = PerUserRateLimiter(key="test:1", max_calls=5, period_seconds=60)
-        for _ in range(5):
-            assert limiter.allow() is True
-
-    def test_exceeds_max(self):
-        limiter = PerUserRateLimiter(key="test:exceed", max_calls=2, period_seconds=60)
-        assert limiter.allow() is True
-        assert limiter.allow() is True
-        assert limiter.allow() is False
-
-    def test_allowance_reset_on_period(self):
-        limiter = PerUserRateLimiter(key="test:reset", max_calls=1, period_seconds=2)
-        assert limiter.allow() is True
-        assert limiter.allow() is False
-        time.sleep(2.1)
-        assert limiter.allow() is True
-
-    def test_quota_remaining(self):
-        limiter = PerUserRateLimiter(key="test:rem", max_calls=5, period_seconds=60)
-        for _ in range(3):
-            limiter.allow()
-        assert limiter.remaining() == 2
-
-
-class TestProviderQuota:
-    @pytest.fixture
-    def user(self):
-        return User(id=1, email="u@example.com")
-
-
-
-    def test_under_quota_allows(self, user):
-        quota = ProviderQuota(
-            provider="openaq", max_calls=100, used=50, period_seconds=3600
-        )
-        check_provider_quota(user, quota)
-
-    def test_over_quota_blocks(self, user):
-        quota = ProviderQuota(
-            provider="openaq", max_calls=100, used=150, period_seconds=3600
-        )
-        with pytest.raises(RateLimitExceededError) as exc_info:
-            check_provider_quota(user, quota)
-        assert "openaq" in str(exc_info.value)
-
-    def test_quota_status_under(self, user):
-        quota = ProviderQuota(
-            provider="openweather", max_calls=50, used=20, period_seconds=3600
-        )
-        status = ProviderQuotaStatus.from_quota(quota, user)
-        assert status.allowed is True
-
-    def test_quota_status_exhausted(self, user):
-        quota = ProviderQuota(
-            provider="openweather", max_calls=50, used=50, period_seconds=3600
-        )
-        status = ProviderQuotaStatus.from_quota(quota, user)
-        assert status.allowed is False
-
-
-
-
-
-
-
-
-class TestRateLimitHeaders:
-    def test_x_rate_limit_headers_present(self):
-        headers = get_rate_limit_headers(
-            limit=100, remaining=80, reset_epoch=int(time.time()) + 30
-        )
-        assert "X-RateLimit-Limit" in headers
-        assert headers["X-RateLimit-Limit"] == "100"
-        assert headers["X-RateLimit-Remaining"] == "80"
-
-
-class TestSlowapiLimiter:
-    def test_limiter_is_configured(self):
-        assert limiter is not None
-
-    def test_default_limit_applied(self):
-        assert limiter._default_limit is not None
-
-
-class TestRateLimitedEndpoints:
-    @pytest.fixture
-    def client(self):
-        from fastapi.testclient import TestClient
-        from app.main import create_app
-        return TestClient(create_app())
-
-    def test_health_unlimited(self, client):
-        resp = client.get("/health/live")
-        assert resp.status_code in (200, 503)
-
-    def test_auth_route_exists(self, client):
-        resp = client.post("/auth/login", json={"email": "a@b.com", "password": "x"})
-        assert resp.status_code in (400, 401, 422)
-
-    def test_period_allows_renewal(self):
-        limiter = PerUserRateLimiter(key="test:r", max_calls=2, period_seconds=1)
-        assert limiter.allow() is True
-        assert limiter.allow() is True
-        assert limiter.allow() is False
-        time.sleep(1.1)
-        assert limiter.allow() is True
-
-    def test_multiple_users_isolated(self):
-        a = PerUserRateLimiter(key="user:a", max_calls=1, period_seconds=60)
-        b = PerUserRateLimiter(key="user:b", max_calls=1, period_seconds=60)
-        assert a.allow() is True
-        assert b.allow() is True
-        assert a.allow() is False
-        assert b.allow() is True
-
-"""Rate-limit-specific tests.
-
-Covers per-user provider quotas and request-rate limiting behavior.
-
-The current implementation uses FastAPI + slowapi (limits) for endpoint-level
-rate limits plus a custom PerUserRateLimiter concept for provider-level
-quotas. These tests validate the contract; provider-level quota enforcement
-is exercised against a real backend in the optional integration tier.
-
-"""
-
-from __future__ import annotations
-
-import time
-from unittest.mock import MagicMock, patch
-
-import pytest
+import redis
+from fastapi.testclient import TestClient
+from limits import RateLimitItemPerMinute
+from limits.storage import RedisStorage
+from limits.strategies import FixedWindowRateLimiter
 
 from app.core.config import settings
-from app.core.rate_limiter import (
-    PerUserRateLimiter,
-    RateLimitExceededError,
-    check_provider_quota,
-    get_limiter_key,
-    get_rate_limit_headers,
-    limiter,
-)
-from app.models.user import User
-from app.schemas.rate_limit import ProviderQuota, ProviderQuotaStatus
+from app.core import rate_limiter as rate_limiter_module
+from app.core.rate_limiter import limiter
+from app.main import app
+from tests.conftest import register_and_verify
 
 
-# ---------------------------------------------------------------------------
-# Limiter key derivation
-# ---------------------------------------------------------------------------
-
-class TestLimiterKey:
-    def test_user_based_key(self):
-        user = User(id=1, email="a@example.com")
-        key = get_limiter_key(user, "provider_calls")
-        assert key == "user:1:provider_calls"
-
-    def test_unauthenticated_key(self):
-        key = get_limiter_key(None, "provider_calls")
-        assert key.startswith("anon:")
-
-    def test_various_resources(self):
-        user = User(id=42, email="u@example.com")
-        assert get_limiter_key(user, "llm_tokens") == "user:42:llm_tokens"
-        assert get_limiter_key(user, "satellite_jobs") == "user:42:satellite_jobs"
-        assert get_limiter_key(user, "storage_bytes") == "user:42:storage_bytes"
+@pytest.fixture
+def enabled_rate_limiter():
+    was_enabled = limiter.enabled
+    limiter.enabled = True
+    yield
+    limiter.enabled = was_enabled
 
 
-# ---------------------------------------------------------------------------
-# PerUserRateLimiter
-# ---------------------------------------------------------------------------
+def _client(remote_ip: str) -> TestClient:
+    return TestClient(app, client=(remote_ip, 12345))
 
-class TestPerUserRateLimiter:
-    def test_basic_allowance(self):
-        limiter = PerUserRateLimiter(
-            key="test:1",
-            max_calls=5,
-            period_seconds=60,
+
+def test_login_rate_limit_is_per_ip_and_returns_headers(
+    client, enabled_rate_limiter
+):
+    _, credentials = register_and_verify(
+        client,
+        f"rate-limit-{uuid4().hex}@example.com",
+    )
+    suffix = uuid4().int % 254 + 1
+    ip_a = f"198.51.100.{suffix}"
+    ip_b = f"203.0.113.{suffix}"
+    login_payload = {
+        "email": credentials["email"],
+        "password": credentials["password"],
+    }
+
+    with _client(ip_a) as client_a, _client(ip_b) as client_b:
+        first = client_a.post("/api/v1/auth/login", json=login_payload)
+        assert first.status_code == 200
+        assert first.headers["X-RateLimit-Limit"] == "5"
+        assert first.headers["X-RateLimit-Remaining"] == "4"
+        assert "X-RateLimit-Reset" in first.headers
+        assert "Retry-After" in first.headers
+
+        for _ in range(4):
+            assert client_a.post(
+                "/api/v1/auth/login", json=login_payload
+            ).status_code == 200
+
+        blocked = client_a.post("/api/v1/auth/login", json=login_payload)
+        assert blocked.status_code == 429
+        assert blocked.headers["X-RateLimit-Limit"] == "5"
+        assert blocked.headers["X-RateLimit-Remaining"] == "0"
+        assert "X-RateLimit-Reset" in blocked.headers
+        assert blocked.headers["Retry-After"].isdigit()
+        assert blocked.json() == {
+            "detail": "Rate limit exceeded",
+            "code": "rate_limit_exceeded",
+            "retry_after": blocked.headers["Retry-After"],
+        }
+
+        other_ip = client_b.post("/api/v1/auth/login", json=login_payload)
+        assert other_ip.status_code == 200
+
+
+def _patch_redis_probe(monkeypatch, probe):
+    options = {}
+
+    def from_url(url, **kwargs):
+        options["url"] = url
+        options.update(kwargs)
+        return probe
+
+    monkeypatch.setattr(
+        redis.Redis,
+        "from_url",
+        staticmethod(from_url),
+    )
+    return options
+
+
+class _RedisProbe:
+    def __init__(self, error=None):
+        self.error = error
+        self.closed = False
+
+    def ping(self):
+        if self.error:
+            raise self.error
+
+    def close(self):
+        self.closed = True
+
+
+def test_storage_probe_uses_bounded_timeouts_and_closes_client(monkeypatch):
+    redis_url = "redis://localhost:6379/2"
+    probe = _RedisProbe()
+    options = _patch_redis_probe(monkeypatch, probe)
+    monkeypatch.setattr(rate_limiter_module.settings, "APP_ENV", "testing")
+    monkeypatch.setattr(rate_limiter_module.settings, "REDIS_URL", redis_url)
+
+    assert rate_limiter_module._resolve_storage_uri() == redis_url
+    assert options == {
+        "url": redis_url,
+        "socket_connect_timeout": 1,
+        "socket_timeout": 1,
+    }
+    assert probe.closed
+
+
+def test_development_uses_memory_when_redis_probe_fails(monkeypatch):
+    probe = _RedisProbe(ConnectionError("probe-failure-details"))
+    _patch_redis_probe(monkeypatch, probe)
+    monkeypatch.setattr(rate_limiter_module.settings, "APP_ENV", "development")
+    monkeypatch.setattr(
+        rate_limiter_module.settings,
+        "REDIS_URL",
+        "redis://localhost:6379/2",
+    )
+
+    assert rate_limiter_module._resolve_storage_uri() == "memory://"
+    assert probe.closed
+
+
+@pytest.mark.parametrize("app_env", ["staging", "production"])
+def test_hardened_environments_fail_closed_without_leaking_probe_error(
+    monkeypatch, app_env
+):
+    probe = _RedisProbe(ConnectionError("probe-failure-details"))
+    _patch_redis_probe(monkeypatch, probe)
+    monkeypatch.setattr(rate_limiter_module.settings, "APP_ENV", app_env)
+    monkeypatch.setattr(
+        rate_limiter_module.settings,
+        "REDIS_URL",
+        "redis://localhost:6379/2",
+    )
+
+    with pytest.raises(RuntimeError, match="refusing to start") as exc_info:
+        rate_limiter_module._resolve_storage_uri()
+
+    assert "probe-failure-details" not in str(exc_info.value)
+    assert probe.closed
+
+
+@pytest.mark.integration
+def test_redis_rate_limit_state_is_shared_across_storage_instances():
+    probe = redis.Redis.from_url(
+        settings.REDIS_URL,
+        socket_connect_timeout=1,
+        socket_timeout=1,
+    )
+    try:
+        probe.ping()
+    except redis.RedisError as exc:
+        probe.close()
+        pytest.skip(
+            "Redis integration requirement: configured Redis is unreachable "
+            f"({type(exc).__name__})"
         )
-        for _ in range(5):
-            assert limiter.allow() is True
+    probe.close()
 
-    def test_exceeds_max(self):
-        limiter = PerUserRateLimiter(key="test:exceed", max_calls=2, period_seconds=60)
-        assert limiter.allow() is True
-        assert limiter.allow() is True
-        assert limiter.allow() is False
+    storage_a = RedisStorage(
+        settings.REDIS_URL,
+        socket_connect_timeout=1,
+        socket_timeout=1,
+    )
+    storage_b = RedisStorage(
+        settings.REDIS_URL,
+        socket_connect_timeout=1,
+        socket_timeout=1,
+    )
+    strategy_a = FixedWindowRateLimiter(storage_a)
+    strategy_b = FixedWindowRateLimiter(storage_b)
+    key = f"aetherlab-rate-limit-test:{uuid4().hex}"
+    limit = RateLimitItemPerMinute(1)
 
-    def test_allowance_reset_on_period(self):
-    def test_exceeds_max(self):
-    def test_exceeds_max(self):
-        limiter = PerUserRateLimiter(key="test:exceed", max_calls=2, period_seconds=60)
-        assert limiter.allow() is True
-        assert limiter.allow() is True
-        assert limiter.allow() is False
-
-
-
-    def test_allowance_reset_on_period(self):
-        limiter = PerUserRateLimiter(key="test:reset", max_calls=1, period_seconds=2)
-        assert limiter.allow() is True
-        assert limiter.allow() is False
-        time.sleep(2.1)
-        assert limiter.allow() is True
-
-    def test_quota_remaining(self):
-        limiter = PerUserRateLimiter(key="test:rem", max_calls=5, period_seconds=60)
-        for _ in range(3):
-            limiter.allow()
-        remaining = limiter.remaining()
-        assert remaining == 2
+    try:
+        assert strategy_a.hit(limit, key)
+        assert not strategy_b.hit(limit, key)
+    finally:
+        storage_a.clear(key)
+        storage_a.storage.close()
+        storage_b.storage.close()
 
 
-# ---------------------------------------------------------------------------
-    def test_under_quota_allows(self, user):
-        quota = ProviderQuota(
-            provider="openaq", max_calls=100, used=50, period_seconds=3600
-        )
-        check_provider_quota(user, quota)  # should not raise
-
-    def test_over_quota_blocks(self, user):
-# Provider quota check
-# ---------------------------------------------------------------------------
-
-class TestProviderQuotaCheck:
-    @pytest.fixture
-    def user(self):
-        return User(id=7, email="t@e.c")
-
-    def test_under_quota_allows(self, user):
-    def test_over_quota_blocks(self, user):
-        quota = ProviderQuota(
-            provider="openaq", max_calls=100, used=100, period_seconds=3600
-        )
-        with pytest.raises(RateLimitExceededError) as exc_info:
-            check_provider_quota(user, quota)
-        assert "openaq" in str(exc_info.value)
-
-        quota = ProviderQuota(
-            provider="openaq", max_calls=100, used=50, period_seconds=3600
-        )
-        assert check_provider_quota(user, quota) is True
-
-    def test_over_quota_blocks(self, user):
-        quota = ProviderQuota(
-            provider="openaq", max_calls=100, used=100, period_seconds=3600
-        )
-        with pytest.raises(RateLimitExceededError):
-            check_provider_quota(user, quota)
-
-    def test_quota_error_wrapped(self, user):
-        quota = ProviderQuota(
-            provider="openaq", max_calls=100, used=100, period_seconds=3600
-        )
-        with pytest.raises(RateLimitExceededError) as exc_info:
-            check_provider_quota(user, quota)
-        assert "openaq" in str(exc_info.value)
-
-    def test_quota_status_under(self, user):
-        quota = ProviderQuota(
-            provider="openweather", max_calls=50, used=20, period_seconds=3600
-        )
-        status = ProviderQuotaStatus.from_quota(quota, user)
-        assert status.allowed is True
-        assert status.remaining > 0
-
-    def test_quota_status_exhausted(self, user):
-        quota = ProviderQuota(
-            provider="openweather", max_calls=50, used=50, period_seconds=3600
-        )
-        status = ProviderQuotaStatus.from_quota(quota, user)
-        assert status.allowed is False
-
-
-# ---------------------------------------------------------------------------
-# Rate limit response headers
-# ---------------------------------------------------------------------------
-
-class TestRateLimitHeaders:
-    def test_x_rate_limit_headers_present(self):
-        headers = get_rate_limit_headers(
-            limit=100, remaining=80, reset_epoch=int(time.time()) + 30
-        )
-        assert "X-RateLimit-Limit" in headers
-        assert headers["X-RateLimit-Limit"] == "100"
-        assert headers["X-RateLimit-Remaining"] == "80"
-        assert "X-RateLimit-Reset" in headers
-
-
-# ---------------------------------------------------------------------------
-# slowapi limiter integration
-# ---------------------------------------------------------------------------
-
-class TestSlowapiLimiter:
-    def test_limiter_is_configured(self):
-        assert limiter is not None
-
-    def test_default_limit_applied(self):
-        # The global limiter default limit should be a numeric value or string.
-        assert limiter._default_limit is not None
-
-
-# ---------------------------------------------------------------------------
-# Endpoints with rate limiting
-# ---------------------------------------------------------------------------
-
-class TestRateLimitedEndpoints:
-    @pytest.fixture
-    def client(self):
-        from fastapi.testclient import TestClient
-        from app.main import create_app
-        return TestClient(create_app())
-
-    def test_health_unlimited(self, client):
-        # Health endpoints should not be rate-limited.
-        resp = client.get("/health/live")
-        assert resp.status_code in (200, 503)
-
-    def test_auth_rate_limited_route_exists(self, client):
-        # Login/register endpoints should enforce rate limits at the
-        # infrastructure level; this merely verifies the route exists and
-        # responds.
-        resp = client.post("/auth/login", json={"email": "a@b.com", "password": "x"})
-        assert resp.status_code in (400, 401, 422)
-
-        limiter = PerUserRateLimiter(key="test:2", max_calls=3, period_seconds=60)
-        for _ in range(3):
-            limiter.allow()
-        assert limiter.allow() is False
-
-    def test_period_allows_renewal(self):
-        limiter = PerUserRateLimiter(key="test:3", max_calls=2, period_seconds=1)
-        assert limiter.allow() is True
-        assert limiter.allow() is True
-        assert limiter.allow() is False
-        time.sleep(1.1)
-        assert limiter.allow() is True
-
-    def test_multiple_users_isolated(self):
-        a = PerUserRateLimiter(key="user:a", max_calls=1, period_seconds=60)
-        b = PerUserRateLimiter(key="user:b", max_calls=1, period_seconds=60)
-        assert a.allow() is True
-        assert b.allow() is True
-        assert a.allow() is False
-        assert b.allow() is True  # user b not exhausted
+def test_limiter_uses_ip_keys_and_enables_response_headers():
+    assert limiter._key_func.__name__ == "get_remote_address"
+    assert limiter._headers_enabled is True
+    assert limiter._default_limits
