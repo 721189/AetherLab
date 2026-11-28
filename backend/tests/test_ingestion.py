@@ -143,7 +143,7 @@ class TestCanonicalPersistence:
                     observed_at=datetime(2026, 8, 24, tzinfo=timezone.utc),
                 )
 
-        monkeypatch.setattr(ProviderRegistry, "get", staticmethod(lambda name: FakeSatellite()))
+        monkeypatch.setattr(ProviderRegistry, "get_satellite", staticmethod(lambda name: FakeSatellite()))
         observations = asyncio.run(service.ingest_satellite(28.6, 77.2, "Delhi"))
         assert len(observations) == 1
         assert observations[0].source == "nasa"

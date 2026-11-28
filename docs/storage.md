@@ -66,3 +66,19 @@ empty values disable it entirely):
 
 Until step 1 lands, the object-store config fields are inert — the system
 continues to work with metadata-only storage.
+
+## Local filesystem key safety
+
+The local backend maps logical object keys below `object_store/`. A key is
+valid only when it is a non-empty relative path with forward-slash separators,
+no `.` or `..` components, no empty components, and no control characters or
+NUL bytes. Absolute paths and backslash separators are rejected.
+
+Every operation resolves the target and requires it to remain below the
+configured `object_store/` root. Listing also excludes resolved symlinks that
+point outside that root. Prefixes may be partial or end with `/`, but must
+otherwise obey the same relative-path rules.
+
+Legitimate namespaces are not hard-coded; for example,
+`satellite_products/...` and `weather/stations/...` both remain intact logical
+keys.
