@@ -10,11 +10,21 @@ storage for local development and tests without a running Redis.
 
 All endpoint modules import the single shared ``limiter`` instance so
 decorators stay consistent.
+
+Compatibility constraint
+------------------------
+This application pins FastAPI 0.141.1, SlowAPI 0.1.10, and Starlette 1.4.1.
+For synchronous decorators under this combination, each decorated FastAPI
+endpoint must accept an explicit ``response: fastapi.Response`` parameter.
+SlowAPI receives that Starlette Response and injects the public rate-limit
+headers itself. 429 responses use ``RateLimitExceeded.headers`` in the
+application exception handler; this module does not monkeypatch SlowAPI.
 """
 
 from __future__ import annotations
 
 import logging
+import time
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -73,55 +83,31 @@ limiter = Limiter(
 )
 
 
-def _patch_slowapi_starlette_compat() -> None:
-    """Monkeypatch slowapi's `_inject_headers` to tolerate newer Starlette.
-
-    slowapi 0.1.10's `sync_wrapper` passes the endpoint return value straight to
-    `_inject_headers` on the Limiter class, which hard-fails with
-    `parameter `response` must be an instance of starlette.responses.Response`
-    when Starlette's response object is not an exact `Response` subclass. The
-    rate-limit *decision* (allow/429) is made before this point and is
-    unaffected — only the X-RateLimit-* header injection crashes. This patch
-    defensively skips header injection when the response is not the expected
-    type, preserving the actual rate limiting.
-    """
-    from slowapi.extension import Limiter as _Limiter
-    from starlette.responses import Response as _StarletteResponse
-
-    _original_inject = _Limiter._inject_headers  # type: ignore[attr-defined]
-
-    def _safe_inject(self, response, rate_limit, *args, **kwargs):
-        if not isinstance(response, _StarletteResponse):
-            return response
-        return _original_inject(self, response, rate_limit, *args, **kwargs)
-
-    _Limiter._inject_headers = _safe_inject  # type: ignore[attr-defined]
-
-
-_patch_slowapi_starlette_compat()
-
-
 def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:
-    """Return a structured 429 response when a limit is exceeded."""
-    rate_limit_response = JSONResponse(
-        content={},
-        headers=dict(exc.headers) if exc.headers else {},
-    )
-    limiter._inject_headers(
-        rate_limit_response,
-        request.state.view_rate_limit,
-    )
-    headers = {
-        key: value
-        for key, value in rate_limit_response.headers.items()
-        if key.lower() not in {"content-length", "content-type"}
-    }
+    """Return a structured 429 response using SlowAPI limit state."""
+    headers = dict(exc.headers) if exc.headers else {}
+    current_limit = getattr(request.state, "view_rate_limit", None)
+    if current_limit is not None:
+        try:
+            rate_limit_item, rate_limit_args = current_limit
+            reset_epoch, remaining = limiter.limiter.get_window_stats(
+                rate_limit_item,
+                *rate_limit_args,
+            )
+            headers["X-RateLimit-Limit"] = str(rate_limit_item.amount)
+            headers["X-RateLimit-Remaining"] = str(remaining)
+            headers["X-RateLimit-Reset"] = str(reset_epoch)
+            headers["Retry-After"] = str(max(0, int(reset_epoch - time.time())))
+        except Exception:
+            logger.exception("Could not construct detailed rate-limit headers")
     return JSONResponse(
         status_code=429,
         headers=headers,
         content={
             "detail": "Rate limit exceeded",
             "code": "rate_limit_exceeded",
-            "retry_after": headers.get("retry-after"),
+            "retry_after": (
+                headers.get("retry-after") or headers.get("Retry-After")
+            ),
         },
     )

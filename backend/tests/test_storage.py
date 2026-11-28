@@ -143,6 +143,80 @@ class TestLocalStore:
         store.put(key, b"v2")
         assert store.get(key) == b"v2"
 
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "",
+            "/absolute/file.tif",
+            "../outside.tif",
+            "nested/../../outside.tif",
+            r"..\\outside.tif",
+            "C:/outside.tif",
+            "nested//file.tif",
+            "nested/./file.tif",
+            "nested/\x00file.tif",
+        ],
+    )
+    def test_invalid_keys_rejected_for_put(self, store, key):
+        with pytest.raises(ValueError):
+            store.put(key, b"blocked")
+
+    @pytest.mark.parametrize(
+        "operation",
+        ["get", "delete", "exists", "presigned_download_url"],
+    )
+    @pytest.mark.parametrize(
+        "key",
+        ["/absolute/file.tif", "../outside.tif", r"..\\outside.tif"],
+    )
+    def test_invalid_keys_rejected_for_read_delete_and_exists(
+        self, store, operation, key
+    ):
+        with pytest.raises(ValueError):
+            getattr(store, operation)(key)
+
+    @pytest.mark.parametrize(
+        "prefix",
+        [
+            "../outside",
+            "/absolute",
+            r"..\\outside",
+            "C:/outside",
+            "nested/./prefix",
+            "nested/\x00prefix",
+        ],
+    )
+    def test_invalid_listing_prefixes_rejected(self, store, prefix):
+        with pytest.raises(ValueError):
+            store.list(prefix)
+
+    def test_resolved_symlink_cannot_escape_object_store(self, store, tmp_path):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        object_root = tmp_path / "object_store"
+        object_root.mkdir()
+        (object_root / "escape").symlink_to(outside, target_is_directory=True)
+
+        with pytest.raises(ValueError):
+            store.put("escape/file.tif", b"blocked")
+        with pytest.raises(ValueError):
+            store.get("escape/file.tif")
+        with pytest.raises(ValueError):
+            store.delete("escape/file.tif")
+        with pytest.raises(ValueError):
+            store.exists("escape/file.tif")
+
+    def test_listing_excludes_symlinks_resolved_outside_store(self, store, tmp_path):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        outside_file = outside / "secret.txt"
+        outside_file.write_bytes(b"secret")
+        object_root = tmp_path / "object_store"
+        object_root.mkdir()
+        (object_root / "outside-link.txt").symlink_to(outside_file)
+
+        assert "outside-link.txt" not in store.list()
+
 
 class TestObjectStoreServiceDisabled:
     """ObjectStoreService.get() returns None when no backend is configured."""

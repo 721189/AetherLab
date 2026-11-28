@@ -25,6 +25,21 @@ def test_shared_limiter_uses_ip_keying_and_configured_defaults():
     assert limiter._headers_enabled is True
 
 
+def test_supported_slowapi_starlette_versions_use_response_parameter_contract():
+    from importlib.metadata import version
+
+    from fastapi import Response
+
+    from app.api.v1.endpoints.auth import login
+
+    assert version("fastapi") == "0.141.1"
+    assert version("slowapi") == "0.1.10"
+    assert version("starlette") == "1.4.1"
+
+    login_signature = __import__("inspect").signature(login)
+    assert login_signature.parameters["response"].annotation in {Response, "Response"}
+
+
 def test_login_limit_is_per_ip_and_returns_rate_limit_headers(
     client, enabled_rate_limiter
 ):
