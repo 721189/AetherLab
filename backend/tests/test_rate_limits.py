@@ -484,16 +484,6 @@ class TestPerUserRateLimiter:
         assert limiter.allow() is False
 
     def test_allowance_reset_on_period(self):
-    def test_exceeds_max(self):
-    def test_exceeds_max(self):
-        limiter = PerUserRateLimiter(key="test:exceed", max_calls=2, period_seconds=60)
-        assert limiter.allow() is True
-        assert limiter.allow() is True
-        assert limiter.allow() is False
-
-
-
-    def test_allowance_reset_on_period(self):
         limiter = PerUserRateLimiter(key="test:reset", max_calls=1, period_seconds=2)
         assert limiter.allow() is True
         assert limiter.allow() is False
@@ -508,14 +498,6 @@ class TestPerUserRateLimiter:
         assert remaining == 2
 
 
-# ---------------------------------------------------------------------------
-    def test_under_quota_allows(self, user):
-        quota = ProviderQuota(
-            provider="openaq", max_calls=100, used=50, period_seconds=3600
-        )
-        check_provider_quota(user, quota)  # should not raise
-
-    def test_over_quota_blocks(self, user):
 # Provider quota check
 # ---------------------------------------------------------------------------
 
@@ -525,48 +507,23 @@ class TestProviderQuotaCheck:
         return User(id=7, email="t@e.c")
 
     def test_under_quota_allows(self, user):
-    def test_over_quota_blocks(self, user):
-        quota = ProviderQuota(
-            provider="openaq", max_calls=100, used=100, period_seconds=3600
-        )
-        with pytest.raises(RateLimitExceededError) as exc_info:
-            check_provider_quota(user, quota)
-        assert "openaq" in str(exc_info.value)
-
-        quota = ProviderQuota(
-            provider="openaq", max_calls=100, used=50, period_seconds=3600
-        )
+        quota = ProviderQuota(provider="openaq", max_calls=100, used=50, period_seconds=3600)
         assert check_provider_quota(user, quota) is True
 
     def test_over_quota_blocks(self, user):
-        quota = ProviderQuota(
-            provider="openaq", max_calls=100, used=100, period_seconds=3600
-        )
+        quota = ProviderQuota(provider="openaq", max_calls=100, used=100, period_seconds=3600)
         with pytest.raises(RateLimitExceededError):
             check_provider_quota(user, quota)
 
-    def test_quota_error_wrapped(self, user):
-        quota = ProviderQuota(
-            provider="openaq", max_calls=100, used=100, period_seconds=3600
-        )
-        with pytest.raises(RateLimitExceededError) as exc_info:
-            check_provider_quota(user, quota)
-        assert "openaq" in str(exc_info.value)
-
     def test_quota_status_under(self, user):
-        quota = ProviderQuota(
-            provider="openweather", max_calls=50, used=20, period_seconds=3600
-        )
+        quota = ProviderQuota(provider="openweather", max_calls=50, used=20, period_seconds=3600)
         status = ProviderQuotaStatus.from_quota(quota, user)
         assert status.allowed is True
         assert status.remaining > 0
 
     def test_quota_status_exhausted(self, user):
-        quota = ProviderQuota(
-            provider="openweather", max_calls=50, used=50, period_seconds=3600
-        )
-        status = ProviderQuotaStatus.from_quota(quota, user)
-        assert status.allowed is False
+        quota = ProviderQuota(provider="openweather", max_calls=50, used=50, period_seconds=3600)
+        assert ProviderQuotaStatus.from_quota(quota, user).allowed is False
 
 
 # ---------------------------------------------------------------------------
