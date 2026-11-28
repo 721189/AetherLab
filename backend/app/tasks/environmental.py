@@ -29,6 +29,7 @@ Tasks
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, Dict, List, Optional
 
 from app.tasks.celery_app import celery_app
@@ -55,6 +56,7 @@ async def collect_for_location_async(
     lat: float,
     lon: float,
     location_name: str,
+    location_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Async orchestration for one location — canonical ingestion path.
 
@@ -64,17 +66,29 @@ async def collect_for_location_async(
     """
     from app.services.environmental import EnvironmentalIngestionService
 
+    logger = logging.getLogger(__name__)
     summary: Dict[str, Any] = {
         "location": location_name,
         "weather": False,
         "air_quality": False,
     }
+    if location_id is not None:
+        summary["location_id"] = location_id
 
     async def _safe(coro, label):
         try:
             return await coro
         except Exception as exc:  # provider errors must not kill the batch
-            return {"error": f"{label} failed: {exc}"}
+            logger.warning(
+                "Environmental %s ingestion failed for location_id=%s (%s)",
+                label,
+                location_id,
+                type(exc).__name__,
+            )
+            return {
+                "error": f"{label} ingestion failed",
+                "error_type": type(exc).__name__,
+            }
 
     # CRITICAL: each ingestion gets its OWN database session. SQLAlchemy
     # sessions are NOT safe to share across concurrent coroutines — sharing
@@ -87,70 +101,93 @@ async def collect_for_location_async(
         air_ingestion = EnvironmentalIngestionService(air_db)
 
         weather_obs, air_obs = await asyncio.gather(
-            _safe(weather_ingestion.ingest_weather(lat, lon, location_name), "weather"),
-            _safe(air_ingestion.ingest_air_quality(lat, lon, location_name), "air quality"),
+            _safe(
+                weather_ingestion.ingest_weather(
+                    lat, lon, location_name, location_id=location_id
+                ),
+                "weather",
+            ),
+            _safe(
+                air_ingestion.ingest_air_quality(
+                    lat, lon, location_name, location_id=location_id
+                ),
+                "air quality",
+            ),
         )
-        # Commit each session independently so one failing ingestion does not
-        # roll back the other's successful work.
-        for db in (weather_db, air_db):
-            try:
-                db.commit()
-            except Exception:
-                db.rollback()
 
         if isinstance(weather_obs, list) and weather_obs:
             summary["weather"] = True
         else:
-            summary["weather_error"] = weather_obs.get("error", "no data")
+            summary["weather_error"] = (
+                weather_obs.get("error", "no data")
+                if isinstance(weather_obs, dict)
+                else "no data"
+            )
+            if isinstance(weather_obs, dict) and weather_obs.get("error_type"):
+                summary["weather_error_type"] = weather_obs["error_type"]
         if isinstance(air_obs, list) and air_obs:
             summary["air_quality"] = True
         else:
-            summary["air_quality_error"] = air_obs.get("error", "no data")
+            summary["air_quality_error"] = (
+                air_obs.get("error", "no data")
+                if isinstance(air_obs, dict)
+                else "no data"
+            )
+            if isinstance(air_obs, dict) and air_obs.get("error_type"):
+                summary["air_quality_error_type"] = air_obs["error_type"]
 
-        # Derived legacy snapshot for API compatibility.
-        summary["reading"] = EnvironmentalIngestionService.derive_reading_payload(
-            lat, lon, location_name, weather_obs, air_obs
-        )
+        # Derive the legacy snapshot only from validated canonical results.
+        try:
+            payload = EnvironmentalIngestionService.derive_reading_payload(
+                lat,
+                lon,
+                location_name,
+                weather_obs if isinstance(weather_obs, list) else [],
+                air_obs if isinstance(air_obs, list) else [],
+            )
+            if payload:
+                from app.services.environmental_service import EnvironmentalService
+
+                EnvironmentalService(weather_db).save_reading(payload)
+        except Exception as exc:
+            logger.error(
+                "Legacy environmental snapshot failed for location_id=%s (%s); "
+                "canonical observations remain committed",
+                location_id,
+                type(exc).__name__,
+            )
         return summary
     finally:
         weather_db.close()
-        air_db.close()patibility (best-effort).
-        if summary["weather"] or summary["air_quality"]:
-            try:
-                payload = EnvironmentalIngestionService.derive_reading_payload(
-                    lat,
-                    lon,
-                    location_name,
-                    weather_obs if isinstance(weather_obs, list) else [],
-                    air_obs if isinstance(air_obs, list) else [],
-                )
-                if payload:
-                    from app.services.environmental_service import EnvironmentalService
-
-                    EnvironmentalService(db).save_reading(payload)
-            except Exception:
-                pass  # canonical data is already persisted; snapshot is optional
-
-        return summary
-    finally:
-        db.close()
+        air_db.close()
 
 
-def collect_for_location(lat: float, lon: float, location_name: str) -> Dict[str, Any]:
+def collect_for_location(
+    lat: float,
+    lon: float,
+    location_name: str,
+    location_id: Optional[int] = None,
+) -> Dict[str, Any]:
     """Synchronous entry point wrapping the async orchestration.
 
     Creates exactly ONE event loop per call (i.e. one per Celery task
     execution) — never one per individual API request.
     """
-    return asyncio.run(collect_for_location_async(lat, lon, location_name))
+    return asyncio.run(
+        collect_for_location_async(lat, lon, location_name, location_id)
+    )
 
 
 @celery_app.task(name="app.tasks.environmental.collect_location", bind=True)
 def collect_location(
-    self, lat: float, lon: float, location_name: str
+    self,
+    lat: float,
+    lon: float,
+    location_name: str,
+    location_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Collect readings for a single location."""
-    return collect_for_location(lat, lon, location_name)
+    return collect_for_location(lat, lon, location_name, location_id)
 
 
 @celery_app.task(name="app.tasks.environmental.collect_satellite")
@@ -159,6 +196,7 @@ def collect_satellite(
     lon: float,
     location_name: str = "",
     source: str = "nasa",
+    location_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Ingest satellite observations for one location via the canonical path.
 
@@ -174,21 +212,34 @@ def collect_satellite(
         ingestion = EnvironmentalIngestionService(db)
         try:
             observations = asyncio.run(
-                ingestion.ingest_satellite(lat, lon, location_name, source=source)
+                ingestion.ingest_satellite(
+                    lat,
+                    lon,
+                    location_name,
+                    source=source,
+                    location_id=location_id,
+                )
             )
         except Exception as exc:
-            return {
+            result = {
                 "location": location_name or f"{lat},{lon}",
                 "source": source,
                 "ok": False,
-                "error": str(exc),
+                "error": "satellite ingestion failed",
+                "error_type": type(exc).__name__,
             }
-        return {
+            if location_id is not None:
+                result["location_id"] = location_id
+            return result
+        result = {
             "location": location_name or f"{lat},{lon}",
             "source": source,
             "ok": True,
             "observations": len(observations),
         }
+        if location_id is not None:
+            result["location_id"] = location_id
+        return result
     finally:
         db.close()
 
@@ -277,6 +328,7 @@ def collect_all_locations() -> Dict[str, Any]:
                 "lat": t["lat"],
                 "lon": t["lon"],
                 "location_name": t["name"],
+                "location_id": t.get("location_id"),
             }
         )
         for t in targets

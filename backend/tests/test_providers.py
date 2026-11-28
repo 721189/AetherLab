@@ -106,6 +106,7 @@ class TestOpenAQV3Adapter:
             units={o.variable: o.unit for o in observations},
             averaging_periods={o.variable: o.averaging_period
                                for o in observations},
+            allow_nonstandard_averaging=True,
         )
         assert payload["aqi"] == expected["aqi"]
         # Instantaneous OpenAQ readings are NOT EPA-averaged windows — the

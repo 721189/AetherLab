@@ -123,10 +123,17 @@ Once persisted, the `provenance` bundle is **never mutated**. It represents the 
 Every observation is tagged with a SHA-256 hash of its canonical dedup key:
 
 ```
-source + dataset + product + scene_id + variable + location + observed_at
+source + dataset + product + scene_id + variable + location_id + coordinates + observed_at
 ```
 
-This key **excludes** the numeric value and retrieval time — the same measurement (same source scene, variable, place, time) hashes identically across retries. The hash is a `UNIQUE` constraint, so duplicate ingestions are impossible.
+When a monitored location is known, `location_id` is part of the key; rounded
+coordinates remain part of the key as well. This keeps otherwise identical
+measurements at different monitored locations separate. Coordinate-only
+observations use `location_id = null`. The key **excludes** the numeric value
+and retrieval time, so retrying the same measurement at the same location
+produces the same hash. A migration recomputes existing hashes when this
+identity rule is introduced. The hash is unique in the database, and inserts
+use PostgreSQL or SQLite conflict handling so concurrent retries remain safe.
 
 ## Audit Trail
 

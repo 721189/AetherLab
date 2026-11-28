@@ -94,11 +94,11 @@ class TestSoakReadinessChecks:
     @pytest.mark.load
     def test_app_starts_for_load_testing(self):
         from fastapi.testclient import TestClient
-        from app.main import create_app
+        from app.main import app
 
-        client = TestClient(create_app())
+        client = TestClient(app)
         resp = client.get("/health/live")
-        assert resp.status_code in (200, 503)
+        assert resp.status_code == 200
 
     @pytest.mark.load
     def test_provider_quota_initialized(self):

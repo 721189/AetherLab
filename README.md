@@ -306,13 +306,19 @@ The Next.js middleware validates `/dashboard/*` by forwarding cookies to the bac
 ---
 ## 📡 API Reference
 
-All routes are versioned under `/api/v1`. `docs/` serves an interactive OpenAPI/Swagger UI; `redoc/` serves ReDoc. Authenticated routes accept a `Authorization: Bearer <access_token>` header.
+Product routes are versioned under `/api/v1`; health probes are also exposed at
+root paths for orchestration. `docs/` serves an interactive OpenAPI/Swagger UI;
+`redoc/` serves ReDoc. Authenticated routes accept an
+`Authorization: Bearer <access_token>` header.
 
 ### Health
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `GET` | `/api/v1/health` | ❌ | Liveness probe: `{"status":"ok","database":"connected"\|"unavailable"}` |
+| `GET` | `/health/live` | ❌ | Process liveness; does not probe the database, Redis, or external providers |
+| `GET` | `/health/ready` | ❌ | Readiness; returns `503` unless PostgreSQL and Redis are reachable |
+| `GET` | `/health/dependencies` | ❌ | Reports PostgreSQL and Redis status; returns `503` if either is unavailable |
+| `GET` | `/api/v1/health` | ❌ | Backward-compatible check: reports database connectivity without failing liveness |
 
 ### Projects
 

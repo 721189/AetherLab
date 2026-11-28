@@ -248,12 +248,15 @@ def calculate_aqi_detailed(
     unit: Optional[str] = None,
     averaging_period: Optional[str] = None,
     n_source_observations: int = 0,
+    allow_nonstandard_averaging: bool = False,
 ) -> AQIResult:
     """Full-fidelity AQI computation with explicit scientific provenance.
 
     Pipeline: raw concentration -> EPA-prescribed truncation -> unit
     conversion -> breakpoint lookup -> interpolation -> AQIResult carrying
-    methodology status. Never extrapolates beyond the published tables.
+    methodology status. Non-standard windows are rejected by default and can
+    be enabled explicitly for indicative provider summaries. Never extrapolates
+    beyond the published tables.
     """
     if standard.upper() != "EPA":
         raise LookupError(f"Unsupported AQI standard: {standard!r}")
@@ -289,9 +292,14 @@ def calculate_aqi_detailed(
     truncated_in_index_unit = preprocess_concentration(pollutant, converted)
 
     # 3. Averaging-period semantics.
-    effective_period = validate_averaging_period(pollutant, averaging_period)
+    try:
+        effective_period = validate_averaging_period(pollutant, averaging_period)
+    except ValueError:
+        if not allow_nonstandard_averaging:
+            raise
+        effective_period = averaging_period or "unknown"
     status_notes: List[str] = []
-    if effective_period == "unknown":
+    if effective_period != STANDARD_AVERAGING_PERIODS[pollutant]:
         status = "non_standard_averaging"
         status_notes.append(
             f"input not verified as {STANDARD_AVERAGING_PERIODS[pollutant]} averaged; "
@@ -349,6 +357,7 @@ def calculate_overall_aqi(
     units: Optional[Dict[str, str]] = None,
     averaging_periods: Optional[Dict[str, str]] = None,
     source_observation_counts: Optional[Dict[str, int]] = None,
+    allow_nonstandard_averaging: bool = False,
 ) -> dict:
     """Overall AQI = max of available pollutant sub-indices (EPA method).
 
@@ -380,6 +389,7 @@ def calculate_overall_aqi(
             unit=units.get(name),
             averaging_period=periods.get(name),
             n_source_observations=counts.get(name, 0),
+            allow_nonstandard_averaging=allow_nonstandard_averaging,
         )
         for name, value in pollutants.items()
         if value is not None

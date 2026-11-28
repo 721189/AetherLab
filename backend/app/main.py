@@ -8,6 +8,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
 from app.api.router import router
+from app.api.v1.endpoints.health import router as health_router
 from app.core.cookies import is_cross_site_mutation
 from app.core.rate_limiter import limiter, rate_limit_exceeded_handler
 from app.core.config import settings
@@ -46,6 +47,7 @@ app.state.limiter = limiter
 app.add_middleware(SlowAPIMiddleware)
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
+app.include_router(health_router)
 app.include_router(router)
 
 

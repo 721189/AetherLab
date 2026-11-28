@@ -23,7 +23,6 @@ a duplicate. This makes re-processing idempotent across Celery retries.
 from __future__ import annotations
 
 import hashlib
-import os
 import time
 from pathlib import Path, PurePath
 from typing import Any, Dict, List, Optional
@@ -118,16 +117,19 @@ class _LocalStore:
             path.unlink()
 
     def list(self, prefix: str = "") -> List[str]:
-        base = self.root / "object_store"
-        if prefix:
-            base = base / prefix
-        if not base.is_dir():
+        store_root = self.root / "object_store"
+        if not store_root.is_dir():
             return []
+        key_prefix = prefix or "satellite_products/"
+        if not key_prefix.startswith("satellite_products/"):
+            key_prefix = f"satellite_products/{key_prefix}"
         out: List[str] = []
-        for p in base.rglob("*"):
+        for p in store_root.rglob("*"):
             if p.is_file():
-                rel = p.relative_to(base.parent)
-                out.append(str(rel).replace(os.sep, "/"))
+                rel = p.relative_to(store_root)
+                key = f"satellite_products/{rel.as_posix()}"
+                if key.startswith(key_prefix):
+                    out.append(key)
         return sorted(out)
 
     def checksum(self, key: str) -> str:
@@ -288,16 +290,15 @@ class ObjectStoreService:
 
     Usage::
 
-        store = ObjectStoreService.get()          # singleton-ish, config-driven
-        key = store.put(product_bytes, source=..., scene_id=..., ext="tif")
-        data = store.get(key)
-        url = store.presigned_download_url(key)
+        key = ObjectStoreService.put(product_bytes, source=..., scene_id=...)
+        data = ObjectStoreService.get(key)
+        url = ObjectStoreService.presigned_download_url(key)
     """
 
     _instance: Optional[Any] = None  # lazily created backend
 
     @classmethod
-    def get(cls) -> Any:
+    def get_backend(cls) -> Any:
         """Return the configured backend, creating it on first call.
 
         Returns None when object storage is disabled (no endpoint configured).
@@ -328,7 +329,7 @@ class ObjectStoreService:
 
     @staticmethod
     def _require_backend() -> Any:
-        backend = ObjectStoreService.get()
+        backend = ObjectStoreService.get_backend()
         if backend is None:
             raise ObjectStoreDisabledError(
                 "Object storage is not configured. "

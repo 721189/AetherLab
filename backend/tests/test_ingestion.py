@@ -7,6 +7,8 @@ ONE canonical pipeline into the environmental_observations table.
 import asyncio
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from app.schemas.environmental import EnvironmentalObservation
 from app.services.environmental import (
     EnvironmentalIngestionService,
@@ -14,7 +16,9 @@ from app.services.environmental import (
     ProviderRegistry,
 )
 from app.models.environmental_observation import EnvironmentalObservationRecord
+from app.models.monitored_location import MonitoredLocation
 from app.services.providers.satellite import SatelliteScene
+from app.services.providers.base import ProviderError
 
 
 class TestRegistry:
@@ -39,7 +43,7 @@ class TestRegistry:
 
 
 class TestCanonicalPersistence:
-    def _observation(self, variable="pm25", source="openaq"):
+    def _observation(self, variable="pm25", source="openaq", location_id=None):
         from datetime import datetime, timezone
 
         return EnvironmentalObservation(
@@ -50,6 +54,7 @@ class TestCanonicalPersistence:
             latitude=28.6,
             longitude=77.2,
             location_name="Delhi",
+            location_id=location_id,
             observed_at=datetime(2026, 8, 26, tzinfo=timezone.utc),
             averaging_period="unknown",
             quality_flags={"qa": 75},
@@ -150,7 +155,7 @@ class TestCanonicalPersistence:
 
 
 class TestObservationHashAndIdempotency:
-    def _observation(self, variable="pm25", observed_at=None):
+    def _observation(self, variable="pm25", observed_at=None, location_id=None):
         from datetime import datetime, timezone
 
         return EnvironmentalObservation(
@@ -161,6 +166,7 @@ class TestObservationHashAndIdempotency:
             latitude=28.6,
             longitude=77.2,
             location_name="Delhi",
+            location_id=location_id,
             observed_at=observed_at or datetime(2026, 8, 26, tzinfo=timezone.utc),
             averaging_period="unknown",
             provenance={"provider": "openaq", "site_id": "S-1"},
@@ -207,6 +213,47 @@ class TestObservationHashAndIdempotency:
         retry = repo.create_many(batch)
         assert retry == []
         assert repo.db.query(EnvironmentalObservationRecord).count() == 2
+
+    def test_same_measurement_at_distinct_locations_is_not_deduplicated(
+        self, db_session
+    ):
+        locations = [
+            MonitoredLocation(name=name, latitude=28.6, longitude=77.2)
+            for name in ("Delhi North", "Delhi South")
+        ]
+        db_session.add_all(locations)
+        db_session.commit()
+        for location in locations:
+            db_session.refresh(location)
+
+        repo = EnvironmentalObservationRepository(db_session)
+        records = repo.create_many(
+            [
+                self._observation(location_id=location.id)
+                for location in locations
+            ]
+        )
+
+        assert len(records) == 2
+        assert {record.location_id for record in records} == {
+            location.id for location in locations
+        }
+
+    def test_error_dictionary_from_provider_is_rejected(self, db_session):
+        class InvalidProvider:
+            name = "openweather"
+
+            async def fetch_latest(self, lat, lon, location_name):
+                return {"error": "provider unavailable"}
+
+        service = EnvironmentalIngestionService(db_session)
+        with patch.object(
+            ProviderRegistry, "get", staticmethod(lambda name: InvalidProvider())
+        ):
+            with pytest.raises(ProviderError, match="invalid observation result"):
+                asyncio.run(service.ingest_weather(28.6, 77.2, "Delhi"))
+
+        assert db_session.query(EnvironmentalObservationRecord).count() == 0
 
     def test_atomic_batch_rolls_back_on_failure(self, db_session, monkeypatch):
         """If ANY row in the batch fails, the ENTIRE batch is rolled back."""

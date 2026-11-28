@@ -15,10 +15,13 @@ Local usage:
 
 import os
 from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from threading import Barrier
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 pytestmark = [
@@ -78,6 +81,49 @@ def pg_client(pg_engine):
 
 
 class TestRealDatabaseBehaviour:
+    def test_concurrent_duplicate_observations_insert_once(self, pg_engine):
+        from app.models.environmental_observation import EnvironmentalObservationRecord
+        from app.schemas.environmental import EnvironmentalObservation
+        from app.services.environmental.ingestion import (
+            EnvironmentalObservationRepository,
+        )
+
+        observation = EnvironmentalObservation(
+            source="openaq",
+            variable="pm25",
+            value=12.5,
+            unit="ug/m3",
+            latitude=28.6,
+            longitude=77.2,
+            observed_at=datetime(2026, 8, 26, tzinfo=timezone.utc),
+        )
+        barrier = Barrier(2)
+
+        def persist_once():
+            with Session(pg_engine) as session:
+                barrier.wait(timeout=10)
+                return EnvironmentalObservationRepository(session).create_many(
+                    [observation]
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(lambda _: persist_once(), range(2)))
+
+        assert sum(len(records) for records in results) == 1
+        observation_hash = EnvironmentalObservationRepository.compute_observation_hash(
+            observation
+        )
+        with Session(pg_engine) as session:
+            count = session.scalar(
+                select(func.count())
+                .select_from(EnvironmentalObservationRecord)
+                .where(
+                    EnvironmentalObservationRecord.observation_hash
+                    == observation_hash
+                )
+            )
+        assert count == 1
+
     def test_unique_email_constraint_enforced_by_pg(self, pg_session):
         """SQLite's deferred uniqueness differs from PG; verify the DB itself."""
         from sqlalchemy.exc import IntegrityError
