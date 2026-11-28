@@ -19,11 +19,11 @@ import hashlib
 import json
 from typing import Any, Dict, List
 
-from sqlalchemy import insert
 from sqlalchemy.orm import Session
 
 from app.models.environmental_observation import EnvironmentalObservationRecord
 from app.schemas.environmental import EnvironmentalObservation
+from app.services.providers.base import ProviderError
 
 
 class EnvironmentalObservationRepository:
@@ -64,6 +64,7 @@ class EnvironmentalObservationRepository:
                 "product": obs.product,
                 "scene_id": scene_id,
                 "variable": obs.variable,
+                "location_id": obs.location_id,
                 "location": (round(obs.latitude, 5), round(obs.longitude, 5)),
                 "observed_at": (
                     EnvironmentalObservationRepository._utc(obs.observed_at).isoformat()
@@ -106,6 +107,7 @@ class EnvironmentalObservationRepository:
             latitude=obs.latitude,
             longitude=obs.longitude,
             location_name=obs.location_name,
+            location_id=obs.location_id,
             observed_at=self._utc(obs.observed_at),
             acquisition_time=self._utc(obs.acquisition_time),
             retrieved_at=self._utc(obs.retrieved_at),
@@ -126,24 +128,8 @@ class EnvironmentalObservationRepository:
     def create_from(
         self, obs: EnvironmentalObservation
     ) -> EnvironmentalObservationRecord | None:
-        rec = self._to_record(obs)
-        # Idempotency pre-check: skip rows that already exist.
-        if self._hash_exists(rec.observation_hash):
-            return None
-        self.db.add(rec)
-        self.db.commit()
-        self.db.refresh(rec)
-        return rec
-
-    def _hash_exists(self, observation_hash: str) -> bool:
-        return (
-            self.db.query(EnvironmentalObservationRecord)
-            .filter(
-                EnvironmentalObservationRecord.observation_hash == observation_hash
-            )
-            .first()
-            is not None
-        )
+        records = self.create_many([obs])
+        return records[0] if records else None
 
     def create_many(
         self, observations: List[EnvironmentalObservation]
@@ -179,6 +165,7 @@ class EnvironmentalObservationRepository:
                     "latitude": rec.latitude,
                     "longitude": rec.longitude,
                     "location_name": rec.location_name,
+                    "location_id": rec.location_id,
                     "observed_at": rec.observed_at,
                     "acquisition_time": rec.acquisition_time,
                     "retrieved_at": rec.retrieved_at,
@@ -198,21 +185,32 @@ class EnvironmentalObservationRepository:
             # Database-native dedup: ON CONFLICT DO NOTHING makes the insert
             # idempotent even under concurrent workers. The UNIQUE index on
             # observation_hash guarantees no duplicate rows.
-            stmt = insert(table).values(row_dicts)
-            stmt = stmt.on_conflict_do_nothing(
-                index_elements=["observation_hash"]
+            dialect_name = self.db.get_bind().dialect.name
+            if dialect_name == "postgresql":
+                from sqlalchemy.dialects.postgresql import insert as dialect_insert
+            elif dialect_name == "sqlite":
+                from sqlalchemy.dialects.sqlite import insert as dialect_insert
+            else:
+                raise NotImplementedError(
+                    "Environmental observation ingestion supports PostgreSQL "
+                    f"and SQLite, not {dialect_name!r}"
+                )
+
+            stmt = (
+                dialect_insert(table)
+                .values(row_dicts)
+                .on_conflict_do_nothing(
+                    index_elements=[table.c.observation_hash]
+                )
+                .returning(table.c.id)
             )
-            self.db.execute(stmt)
+            inserted_ids = self.db.execute(stmt).scalars().all()
             self.db.commit()
-            # Return the ORM rows that exist for the hashes we just inserted
-            # (query-back gives proper records with DB-generated IDs).
+            if not inserted_ids:
+                return []
             inserted = (
                 self.db.query(EnvironmentalObservationRecord)
-                .filter(
-                    EnvironmentalObservationRecord.observation_hash.in_(
-                        [rd["observation_hash"] for rd in row_dicts]
-                    )
-                )
+                .filter(EnvironmentalObservationRecord.id.in_(inserted_ids))
                 .all()
             )
             return inserted
@@ -305,18 +303,57 @@ class EnvironmentalIngestionService:
     # Point-observation sources
     # ------------------------------------------------------------------
     async def ingest_weather(
-        self, lat: float, lon: float, location_name: str
+        self,
+        lat: float,
+        lon: float,
+        location_name: str,
+        location_id: int | None = None,
     ) -> List[EnvironmentalObservation]:
         provider = ProviderRegistry.get("openweather")
         observations = await provider.fetch_latest(lat, lon, location_name)
-        return self.repo.create_many(observations)
+        observations = self._validate_provider_result(observations, "openweather")
+        return self.repo.create_many(
+            self._attach_location_id(observations, location_id)
+        )
 
     async def ingest_air_quality(
-        self, lat: float, lon: float, location_name: str
+        self,
+        lat: float,
+        lon: float,
+        location_name: str,
+        location_id: int | None = None,
     ) -> List[EnvironmentalObservation]:
         provider = ProviderRegistry.get("openaq")
         observations = await provider.fetch_latest(lat, lon, location_name)
-        return self.repo.create_many(observations)
+        observations = self._validate_provider_result(observations, "openaq")
+        return self.repo.create_many(
+            self._attach_location_id(observations, location_id)
+        )
+
+    @staticmethod
+    def _validate_provider_result(
+        result: Any, provider_name: str
+    ) -> List[EnvironmentalObservation]:
+        if not isinstance(result, list) or not all(
+            isinstance(observation, EnvironmentalObservation)
+            for observation in result
+        ):
+            raise ProviderError(
+                f"{provider_name} returned an invalid observation result"
+            )
+        return result
+
+    @staticmethod
+    def _attach_location_id(
+        observations: List[EnvironmentalObservation],
+        location_id: int | None,
+    ) -> List[EnvironmentalObservation]:
+        if location_id is None:
+            return observations
+        return [
+            observation.model_copy(update={"location_id": location_id})
+            for observation in observations
+        ]
 
     # ------------------------------------------------------------------
     # Satellite sources (catalogue-driven protocol)
@@ -327,6 +364,7 @@ class EnvironmentalIngestionService:
         lon: float,
         location_name: str = "",
         source: str = "nasa",
+        location_id: int | None = None,
     ) -> List[EnvironmentalObservation]:
         provider = ProviderRegistry.get(source)
         scenes = await provider.search(lat, lon)
@@ -346,6 +384,7 @@ class EnvironmentalIngestionService:
             raise RuntimeError(
                 f"All satellite retrievals failed: {'; '.join(errors)}"
             )
+        collected = self._attach_location_id(collected, location_id)
         return self.repo.create_many(collected)
 
     # ------------------------------------------------------------------
@@ -388,6 +427,7 @@ class EnvironmentalIngestionService:
                        if o.variable in CANONICAL_UNITS},
                 averaging_periods={o.variable: o.averaging_period
                                    for o in air_quality_observations},
+                allow_nonstandard_averaging=True,
             )
             payload.update(
                 {

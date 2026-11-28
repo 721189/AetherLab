@@ -195,6 +195,7 @@ class OpenAQProvider(EnvironmentalProvider):
             averaging_periods={p: o.averaging_period for p, o in
                                ((o.variable, o) for o in observations)
                                if p in pollutants},
+            allow_nonstandard_averaging=True,
         )
         return {
             "location_name": location_name,

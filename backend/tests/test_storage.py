@@ -140,8 +140,6 @@ configured). The S3 backend is exercised only when boto3 is installed and
 OBJECT_STORE_* settings are provided; those paths are opt-in.
 """
 
-from __future__ import annotations
-
 import pytest
 
 from app.services.storage import (
@@ -358,6 +356,7 @@ class TestObjectStoreServiceImmutability:
             key = ObjectStoreService.put_satellite_product(
                 b"ndvi", source="sentinel2", scene_id="S2A_MSIL1C_20260801",
                 product_name="ndvi", ext="tif",
+            )
             assert key.endswith("/ndvi.tif")
             assert ObjectStoreService.get(key) == b"ndvi"
         finally:

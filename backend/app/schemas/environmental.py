@@ -73,6 +73,7 @@ class EnvironmentalObservation(BaseModel):
     latitude: float
     longitude: float
     location_name: Optional[str] = None
+    location_id: Optional[int] = None
 
     # --- Provenance -----------------------------------------------------
     dataset: Optional[str] = Field(

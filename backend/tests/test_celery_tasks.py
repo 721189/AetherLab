@@ -39,9 +39,17 @@ def fake_db(monkeypatch):
     coroutines as results, these assertions would fail.
     """
     created: list = []
-    calls = {"weather": 0, "air_quality": 0}
+    calls = {
+        "weather": 0,
+        "air_quality": 0,
+        "location_ids": [],
+        "fail_weather": False,
+    }
+    import app.services.environmental as env_pkg
 
-    def _obs(variable, value, unit, source, name):
+    canonical_service = env_pkg.EnvironmentalIngestionService
+
+    def _obs(variable, value, unit, source, name, location_id=None):
         return EnvironmentalObservation(
             source=source,
             variable=variable,
@@ -50,6 +58,7 @@ def fake_db(monkeypatch):
             latitude=0.0,
             longitude=0.0,
             location_name=name,
+            location_id=location_id,
             observed_at=datetime.now(timezone.utc),
             averaging_period="unknown",
         )
@@ -57,24 +66,43 @@ def fake_db(monkeypatch):
     class FakeIngestion:
         """Records every canonical observation it 'persists'."""
 
+        derive_reading_payload = staticmethod(
+            canonical_service.derive_reading_payload
+        )
+
         def __init__(self, db):
             self.db = db
 
-        async def ingest_weather(self, lat, lon, name):
+        async def ingest_weather(self, lat, lon, name, location_id=None):
             calls["weather"] += 1
+            calls["location_ids"].append(location_id)
+            if calls["fail_weather"]:
+                raise RuntimeError("weather provider unavailable")
             observations = [
-                _obs("temperature", 21.5, "celsius", "openweather", name)
+                _obs(
+                    "temperature",
+                    21.5,
+                    "celsius",
+                    "openweather",
+                    name,
+                    location_id,
+                )
             ]
             created.extend(observations)
             return observations
 
-        async def ingest_air_quality(self, lat, lon, name):
+        async def ingest_air_quality(self, lat, lon, name, location_id=None):
             calls["air_quality"] += 1
-            observations = [_obs("pm25", 12.5, "ug/m3", "openaq", name)]
+            calls["location_ids"].append(location_id)
+            observations = [
+                _obs("pm25", 12.5, "ug/m3", "openaq", name, location_id)
+            ]
             created.extend(observations)
             return observations
 
-        async def ingest_satellite(self, lat, lon, location_name="", source="nasa"):
+        async def ingest_satellite(
+            self, lat, lon, location_name="", source="nasa", location_id=None
+        ):
             # Delegates to the registry exactly like the real implementation,
             # so tests can patch ProviderRegistry independently.
             provider = env_pkg.ProviderRegistry.get(source)
@@ -95,8 +123,6 @@ def fake_db(monkeypatch):
     monkeypatch.setattr(
         env_tasks, "_session", lambda: FakeSession(), raising=True
     )
-    import app.services.environmental as env_pkg
-
     monkeypatch.setattr(env_pkg, "EnvironmentalIngestionService", FakeIngestion)
     return created, calls
 
@@ -190,6 +216,63 @@ def test_collect_location_uses_the_canonical_ingestion_path(
         assert observation.source in {"openweather", "openaq"}
 
 
+def test_collect_location_preserves_monitored_location_id(
+    eager_celery, fake_db
+) -> None:
+    created, calls = fake_db
+    from app.tasks.environmental import collect_location
+
+    result = collect_location.apply(
+        kwargs={
+            "lat": 10.0,
+            "lon": 20.0,
+            "location_name": "X",
+            "location_id": 42,
+        }
+    ).get()
+
+    assert result["location_id"] == 42
+    assert calls["location_ids"] == [42, 42]
+    assert all(observation.location_id == 42 for observation in created)
+
+
+def test_collect_location_isolates_weather_failure(
+    eager_celery, fake_db
+) -> None:
+    created, calls = fake_db
+    calls["fail_weather"] = True
+    from app.tasks.environmental import collect_location
+
+    result = collect_location.apply(args=(10.0, 20.0, "X")).get()
+
+    assert result["weather"] is False
+    assert result["weather_error"] == "weather ingestion failed"
+    assert result["weather_error_type"] == "RuntimeError"
+    assert result["air_quality"] is True
+    assert [observation.variable for observation in created] == ["pm25"]
+
+
+def test_legacy_snapshot_failure_does_not_fail_canonical_ingestion(
+    eager_celery, fake_db, monkeypatch
+) -> None:
+    import app.services.environmental as env_pkg
+
+    def fail_snapshot(*args, **kwargs):
+        raise RuntimeError("legacy snapshot unavailable")
+
+    monkeypatch.setattr(
+        env_pkg.EnvironmentalIngestionService,
+        "derive_reading_payload",
+        staticmethod(fail_snapshot),
+    )
+    from app.tasks.environmental import collect_location
+
+    result = collect_location.apply(args=(10.0, 20.0, "X")).get()
+
+    assert result["weather"] is True
+    assert result["air_quality"] is True
+
+
 def test_collect_satellite_task_persists_canonical_observations(
     eager_celery, fake_db, monkeypatch
 ) -> None:
@@ -255,7 +338,8 @@ def test_collect_satellite_reports_failure_without_raising(eager_celery, monkeyp
     monkeypatch.setattr(env_tasks, "_session", lambda: FakeSession())
     result = collect_satellite.apply(args=(0.0, 0.0)).get()
     assert result["ok"] is False
-    assert "CDSE unreachable" in result["error"]
+    assert result["error"] == "satellite ingestion failed"
+    assert result["error_type"] == "RuntimeError"
 
 
 def test_collect_all_locations_fans_out_per_location(
@@ -265,8 +349,8 @@ def test_collect_all_locations_fans_out_per_location(
     from app.tasks.environmental import collect_all_locations
 
     custom = [
-        {"lat": 1.0, "lon": 2.0, "name": "Alpha"},
-        {"lat": 3.0, "lon": 4.0, "name": "Beta"},
+        {"lat": 1.0, "lon": 2.0, "name": "Alpha", "location_id": 101},
+        {"lat": 3.0, "lon": 4.0, "name": "Beta", "location_id": 202},
     ]
     monkeypatch.setattr(env_tasks, "discover_locations", lambda: custom)
 
@@ -277,6 +361,7 @@ def test_collect_all_locations_fans_out_per_location(
     assert summary["locations"] == ["Alpha", "Beta"]
     names = {o.location_name for o in created}
     assert {"Alpha", "Beta"} <= names
+    assert {o.location_id for o in created} == {101, 202}
 
 
 def test_collect_all_locations_discovers_from_the_database(
@@ -311,13 +396,19 @@ def test_provider_failure_does_not_abort_the_batch(eager_celery, monkeypatch) ->
     recorded: list = []
 
     class FlakyIngestion:
+        from app.services.environmental import EnvironmentalIngestionService
+
+        derive_reading_payload = staticmethod(
+            EnvironmentalIngestionService.derive_reading_payload
+        )
+
         def __init__(self, db):
             self.db = db
 
-        async def ingest_weather(self, lat, lon, name):
+        async def ingest_weather(self, lat, lon, name, location_id=None):
             raise RuntimeError("connection reset")
 
-        async def ingest_air_quality(self, lat, lon, name):
+        async def ingest_air_quality(self, lat, lon, name, location_id=None):
             obs = EnvironmentalObservation(
                 source="openaq", variable="pm25", value=10.0, unit="ug/m3",
                 latitude=lat, longitude=lon, location_name=name,
