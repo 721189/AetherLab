@@ -358,6 +358,7 @@ class TestObjectStoreServiceImmutability:
             key = ObjectStoreService.put_satellite_product(
                 b"ndvi", source="sentinel2", scene_id="S2A_MSIL1C_20260801",
                 product_name="ndvi", ext="tif",
+            )
             assert key.endswith("/ndvi.tif")
             assert ObjectStoreService.get(key) == b"ndvi"
         finally:
