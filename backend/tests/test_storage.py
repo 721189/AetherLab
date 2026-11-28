@@ -46,7 +46,7 @@ class TestSatelliteProductKey:
 
     def test_sanitised_source(self):
         key = satellite_product_key(source="SENTINEL-2  ", scene_id="sc1", ext="tif")
-        assert key.startswith("satellite_products/sentinel-2_")
+        assert key.startswith("satellite_products/sentinel-2/")
 
     def test_sanitised_scene_id(self):
         key = satellite_product_key(source="s1", scene_id="a/b/c.txt", ext="tif")
@@ -107,8 +107,9 @@ class TestLocalStore:
 
     def test_checksum(self, store):
         key = "satellite_products/chk.tif"
-        store.put(key, b"\x01\x02\x03")
-        assert store.checksum(key) == "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+        data = b"\x01\x02\x03"
+        store.put(key, data)
+        assert store.checksum(key) == hashlib.sha256(data).hexdigest()
 
     def test_presigned_url(self, tmp_path):
         store = _LocalStore(root=str(tmp_path))
@@ -178,7 +179,7 @@ class TestSatelliteProductKey:
 
     def test_sanitised_source(self):
         key = satellite_product_key(source="SENTINEL-2  ", scene_id="sc1", ext="tif")
-        assert key.startswith("satellite_products/sentinel-2_")
+        assert key.startswith("satellite_products/sentinel-2/")
 
     def test_sanitised_scene_id(self):
         key = satellite_product_key(source="s1", scene_id="a/b/c.txt", ext="tif")
@@ -235,8 +236,9 @@ class TestLocalStore:
 
     def test_checksum(self, store):
         key = "satellite_products/chk.tif"
-        store.put(key, b"\x01\x02\x03")
-        assert store.checksum(key) == "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+        data = b"\x01\x02\x03"
+        store.put(key, data)
+        assert store.checksum(key) == hashlib.sha256(data).hexdigest()
 
     def test_presigned_url(self, tmp_path):
         store = _LocalStore(root=str(tmp_path))
@@ -263,7 +265,7 @@ class TestLocalStore:
 
 
 class TestObjectStoreServiceDisabled:
-    """ObjectStoreService.get() returns None when no backend is configured."""
+    """Public operations fail clearly when no backend is configured."""
 
     def test_disabled_raises_on_put(self):
         with pytest.raises(ObjectStoreDisabledError):

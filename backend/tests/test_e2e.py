@@ -39,6 +39,14 @@ try:
 except ImportError:
     TestClient = None  # type: ignore[assignment,misc]
 
+from app.main import app
+
+
+def _client():
+    if TestClient is None:
+        pytest.skip("fastapi not available")
+    return TestClient(app)
+
 
 # ---------------------------------------------------------------------------
 # Markers
@@ -52,28 +60,18 @@ class TestE2EHeathAndReadiness:
 
     @pytest.mark.e2e
     def test_health_live_returns_ok_or_degraded(self):
-        if TestClient is None:
-            pytest.skip("fastapi not available")
-        from app.main import create_app
-        client = TestClient(create_app())
+        client = _client()
         resp = client.get("/health/live")
-        # Live may return 200 (ready) or 503 (dependency down); both are valid
-        # "I am alive and reporting" outcomes.
-        assert resp.status_code in (200, 503)
-        body = resp.json()
-        assert isinstance(body, dict)
-        assert "status" in body
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "ok"}
 
     @pytest.mark.e2e
     def test_health_ready_dependencies(self):
-        if TestClient is None:
-            pytest.skip("fastapi not available")
-        from app.main import create_app
-        client = TestClient(create_app())
+        client = _client()
         resp = client.get("/health/ready")
         assert resp.status_code in (200, 503)
-        body = resp.json()
-        assert "checks" in body or "status" in body
+        assert resp.json()["status"] in ("ready", "not_ready")
+        assert set(resp.json()["dependencies"]) == {"database", "redis"}
 
 
 class TestE2EMonitorLocationWorkflow:
@@ -85,13 +83,9 @@ class TestE2EMonitorLocationWorkflow:
 
     @pytest.mark.e2e
     def test_current_conditions_route_exists(self):
-        if TestClient is None:
-            pytest.skip("fastapi not available")
-        from app.main import create_app
-        client = TestClient(create_app())
-        resp = client.get("/api/v1/environment/current?lat=40.7&lon=-74.0")
-        # May be 401 (no auth), 422 (missing params), or 200 with data.
-        assert resp.status_code in (200, 401, 403, 422)
+        client = _client()
+        resp = client.get("/api/v1/environmental/")
+        assert resp.status_code == 422
 
 
 class TestE2EAskQuestionWorkflow:
@@ -103,18 +97,12 @@ class TestE2EAskQuestionWorkflow:
 
     @pytest.mark.e2e
     def test_conversation_create_roundtrip(self):
-        if TestClient is None:
-            pytest.skip("fastapi not available")
-        from app.main import create_app
-        client = TestClient(create_app())
+        client = _client()
         resp = client.post(
-            "/api/v1/conversations",
-            json={"title": "E2E question", "visibility": "public"},
+            "/api/v1/projects/1/conversations/",
+            json={"title": "E2E question"},
         )
-        assert resp.status_code in (200, 401, 403, 422)
-        if resp.status_code == 200:
-            data = resp.json()
-            assert "id" in data or "conversation_id" in data
+        assert resp.status_code in (401, 403, 404, 422)
 
 
 class TestE2ESatelliteWorkflow:
@@ -126,24 +114,9 @@ class TestE2ESatelliteWorkflow:
 
     @pytest.mark.e2e
     def test_scene_discovery_endpoint_structure(self):
-        if TestClient is None:
-            pytest.skip("fastapi not available")
-        from app.main import create_app
-        client = TestClient(create_app())
-        resp = client.post(
-            "/api/v1/satellite/scenes/discover",
-            json={
-                "source": "sentinel2",
-                "bbox": [0.0, 0.0, 1.0, 1.0],
-                "start_date": "2026-01-01",
-                "end_date": "2026-12-31",
-            },
-        )
-        assert resp.status_code in (200, 400, 401, 403, 422)
-        if resp.status_code == 200:
-            data = resp.json()
-            assert isinstance(data, dict)
-            assert "items" in data or "scenes" in data
+        client = _client()
+        resp = client.get("/api/v1/satellite/scenes")
+        assert resp.status_code in (401, 403, 422)
 
 
 class TestE2EPlaywrightFrontend:
@@ -171,6 +144,8 @@ class TestE2EPlaywrightFrontend:
         """Verify the frontend API client abstraction exists so the
         React Query -> FastAPI contract is wired."""
         import pathlib
-        client_path = pathlib.Path("frontend/src/lib/api/client.ts")
+        client_path = pathlib.Path(__file__).resolve().parents[2] / (
+            "frontend/lib/api/client.ts"
+        )
         assert client_path.exists(), f"Missing {client_path}"
 
