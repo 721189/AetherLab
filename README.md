@@ -65,7 +65,7 @@ The system uses a **defense-in-depth, layered backend** with a separate frontend
 |-----------|----------------|
 | Layering | `api → services → repositories → models`; schemas separate network contracts from ORM models |
 | Versioning | All routes under `/api/v1` — non-breaking evolution |
-| Tenancy | Every resource is scoped to the authenticated **owner**; cross-user access returns `404` |
+| Tenancy | Child resources are scoped to the authenticated **owner** and must match the parent project ID in the URL; invalid parent/child combinations return `404` |
 | Security | JWT access + rotating refresh tokens, bcrypt, verified-email gate, rate limits |
 | Testability | In-memory SQLite + mocked LLM for fast, deterministic, external-service-free tests |
 

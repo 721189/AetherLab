@@ -25,13 +25,15 @@ class ConversationRepository:
         self,
         conv_id: int,
         owner_id: int,
+        project_id: int,
     ) -> Optional[Conversation]:
-        """Get a non-archived conversation by ID, verifying ownership."""
+        """Get a non-archived conversation, verifying owner and URL parent."""
         return (
             self.db.query(Conversation)
             .join(Project)
             .filter(
                 Conversation.id == conv_id,
+                Conversation.project_id == project_id,
                 Project.owner_id == owner_id,
                 Conversation.is_archived.is_(False),
             )
@@ -60,16 +62,17 @@ class ConversationRepository:
             .all()
         )
 
-    def archive(self, conv_id: int, owner_id: int) -> bool:
+    def archive(self, conv_id: int, owner_id: int, project_id: int) -> bool:
         """Soft-delete a conversation by setting ``is_archived``.
 
-        Requires ownership. Returns True when a conversation was archived.
+        Requires ownership and the URL parent project.
         """
         conv = (
             self.db.query(Conversation)
             .join(Project)
             .filter(
                 Conversation.id == conv_id,
+                Conversation.project_id == project_id,
                 Project.owner_id == owner_id,
             )
             .first()
@@ -84,10 +87,11 @@ class ConversationRepository:
         self,
         conv_id: int,
         owner_id: int,
+        project_id: int,
         **kwargs,
     ) -> Optional[Conversation]:
-        """Update a conversation, verifying ownership."""
-        conv = self.get_by_id(conv_id, owner_id)
+        """Update a conversation, verifying owner and URL parent project."""
+        conv = self.get_by_id(conv_id, owner_id, project_id)
         if not conv:
             return None
 
@@ -99,8 +103,8 @@ class ConversationRepository:
         self.db.refresh(conv)
         return conv
 
-    def delete(self, conv_id: int, owner_id: int) -> bool:
-        conv = self.get_by_id(conv_id, owner_id)
+    def delete(self, conv_id: int, owner_id: int, project_id: int) -> bool:
+        conv = self.get_by_id(conv_id, owner_id, project_id)
         if not conv:
             return False
         self.db.delete(conv)

@@ -630,3 +630,74 @@ class TestSoftDeleteMessage:
             headers=auth(other_user),
         )
         assert resp.status_code == 404
+
+
+class TestConversationParentProjectScope:
+    def test_conversation_and_message_routes_require_url_project(
+        self, client, setup, fake_llm
+    ):
+        project_b = client.post(
+            "/api/v1/projects/",
+            json={"name": "Second Chat Project"},
+            headers=auth(setup["token"]),
+        )
+        assert project_b.status_code == 201
+        project_b_id = project_b.json()["id"]
+        conv = create_conversation(
+            client, setup["token"], project_b_id, title="Scoped chat"
+        )
+        headers = auth(setup["token"])
+        wrong_conv = (
+            f"/api/v1/projects/{setup['project_id']}"
+            f"/conversations/{conv['id']}"
+        )
+
+        assert client.get(wrong_conv, headers=headers).status_code == 404
+        assert client.patch(
+            wrong_conv,
+            json={"title": "Changed through wrong parent"},
+            headers=headers,
+        ).status_code == 404
+        assert client.delete(wrong_conv, headers=headers).status_code == 404
+        assert client.get(
+            f"{wrong_conv}/messages", headers=headers
+        ).status_code == 404
+        assert client.post(
+            f"{wrong_conv}/messages",
+            json={"content": "Must not be persisted"},
+            headers=headers,
+        ).status_code == 404
+        assert fake_llm.called_with is None
+
+        wrong_stream = client.post(
+            f"{wrong_conv}/messages/stream",
+            json={"content": "Must not be streamed"},
+            headers=headers,
+        )
+        assert wrong_stream.status_code == 404
+
+        correct_conv = (
+            f"/api/v1/projects/{project_b_id}"
+            f"/conversations/{conv['id']}"
+        )
+        sent = client.post(
+            f"{correct_conv}/messages",
+            json={"content": "Valid message"},
+            headers=headers,
+        )
+        assert sent.status_code == 200
+        user_message_id = sent.json()["user_message"]["id"]
+
+        wrong_archive = client.delete(
+            f"{wrong_conv}/messages/{user_message_id}",
+            headers=headers,
+        )
+        assert wrong_archive.status_code == 404
+
+        still_visible = client.get(correct_conv, headers=headers)
+        assert still_visible.status_code == 200
+        assert still_visible.json()["title"] == "Scoped chat"
+        messages = client.get(
+            f"{correct_conv}/messages", headers=headers
+        ).json()
+        assert messages["pagination"]["total"] == 2

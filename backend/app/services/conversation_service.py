@@ -38,8 +38,9 @@ class ConversationService:
         self,
         conv_id: int,
         owner_id: int,
+        project_id: int,
     ) -> Optional[ConversationResponse]:
-        conv = self.conv_repo.get_by_id(conv_id, owner_id)
+        conv = self.conv_repo.get_by_id(conv_id, owner_id, project_id)
         if conv:
             return ConversationResponse.model_validate(conv)
         return None
@@ -58,10 +59,13 @@ class ConversationService:
         self,
         conv_id: int,
         owner_id: int,
+        project_id: int,
         data: ConversationUpdate,
     ) -> Optional[ConversationResponse]:
         update_kwargs = data.model_dump(exclude_unset=True)
-        conv = self.conv_repo.update(conv_id, owner_id, **update_kwargs)
+        conv = self.conv_repo.update(
+            conv_id, owner_id, project_id, **update_kwargs
+        )
         if conv:
             return ConversationResponse.model_validate(conv)
         return None
@@ -70,21 +74,24 @@ class ConversationService:
         self,
         conv_id: int,
         owner_id: int,
+        project_id: int,
     ) -> bool:
-        return self.conv_repo.delete(conv_id, owner_id)
+        return self.conv_repo.delete(conv_id, owner_id, project_id)
 
     def archive_conversation(
         self,
         conv_id: int,
         owner_id: int,
+        project_id: int,
     ) -> bool:
         """Soft-delete a conversation (sets ``is_archived``)."""
-        return self.conv_repo.archive(conv_id, owner_id)
+        return self.conv_repo.archive(conv_id, owner_id, project_id)
 
     def archive_message(
         self,
         conv_id: int,
         owner_id: int,
+        project_id: int,
         message_id: int,
     ) -> bool:
         """Soft-delete a message, verifying the conversation is owned.
@@ -92,7 +99,7 @@ class ConversationService:
         Returns False when the conversation is missing/unowned or the message
         does not exist.
         """
-        conv = self.conv_repo.get_by_id(conv_id, owner_id)
+        conv = self.conv_repo.get_by_id(conv_id, owner_id, project_id)
         if not conv:
             return False
         return self.msg_repo.archive(message_id, conv_id, owner_id)
@@ -114,7 +121,7 @@ class ConversationService:
         if agent_id is None:
             return None, DEFAULT_SYSTEM_PROMPT, DEFAULT_TEMPERATURE, None
 
-        agent = self.agent_repo.get_by_id(agent_id, owner_id)
+        agent = self.agent_repo.get_by_id(agent_id, owner_id, project_id)
         if agent is None or agent.project_id != project_id:
             raise NotFoundError(detail="Agent not found")
 
@@ -199,6 +206,7 @@ class ConversationService:
         self,
         conv_id: int,
         owner_id: int,
+        project_id: int,
         content: str,
         agent_id: Optional[int] = None,
     ) -> Optional[dict]:
@@ -211,7 +219,7 @@ class ConversationService:
         When omitted the provider factory resolves the configured default (free
         Nemotron via OpenRouter when available).
         """
-        conv = self.conv_repo.get_by_id(conv_id, owner_id)
+        conv = self.conv_repo.get_by_id(conv_id, owner_id, project_id)
         if not conv:
             return None
 
@@ -251,6 +259,7 @@ class ConversationService:
         self,
         conv_id: int,
         owner_id: int,
+        project_id: int,
         skip: int = 0,
         limit: int = 100,
     ) -> Optional[dict]:
@@ -263,7 +272,7 @@ class ConversationService:
         caller, allowing the endpoint to return a 404 without leaking
         existence.
         """
-        conv = self.conv_repo.get_by_id(conv_id, owner_id)
+        conv = self.conv_repo.get_by_id(conv_id, owner_id, project_id)
         if not conv:
             return None
         msgs = self.msg_repo.get_all_by_conversation(conv_id, owner_id, skip=skip, limit=limit)
@@ -283,6 +292,7 @@ class ConversationService:
         self,
         conv_id: int,
         owner_id: int,
+        project_id: int,
         content: str,
         agent_id: Optional[int] = None,
     ) -> Iterator[str]:
@@ -296,7 +306,7 @@ class ConversationService:
         once the stream completes (or the client disconnects), persists the
         assistant reply and bumps the conversation timestamp.
         """
-        conv = self.conv_repo.get_by_id(conv_id, owner_id)
+        conv = self.conv_repo.get_by_id(conv_id, owner_id, project_id)
         if not conv:
             return
 
@@ -333,7 +343,9 @@ class ConversationService:
                 text = "".join(collected)
                 if text:
                     self.msg_repo.create(conv_id, "assistant", text, owner_id)
-                    conv = self.conv_repo.get_by_id(conv_id, owner_id)
+                    conv = self.conv_repo.get_by_id(
+                        conv_id, owner_id, project_id
+                    )
                     if conv:
                         conv.updated_at = datetime.now(timezone.utc)
                         self.db.commit()

@@ -190,3 +190,32 @@ class TestArchiveAgent:
             headers=auth(setup["token"]),
         )
         assert resp.status_code == 404
+
+
+class TestAgentParentProjectScope:
+    def test_agent_operations_require_the_url_project(self, client, setup):
+        other_project_id = create_project(
+            client, setup["token"], name="Second Agent Project"
+        )
+        agent = create_agent(
+            client, setup["token"], other_project_id, name="Scoped Agent"
+        ).json()
+        wrong_path = (
+            f"/api/v1/projects/{setup['project_id']}/agents/{agent['id']}"
+        )
+        headers = auth(setup["token"])
+
+        assert client.get(wrong_path, headers=headers).status_code == 404
+        assert client.patch(
+            wrong_path,
+            json={"name": "Changed through wrong parent"},
+            headers=headers,
+        ).status_code == 404
+        assert client.delete(wrong_path, headers=headers).status_code == 404
+
+        correct_path = (
+            f"/api/v1/projects/{other_project_id}/agents/{agent['id']}"
+        )
+        visible = client.get(correct_path, headers=headers)
+        assert visible.status_code == 200
+        assert visible.json()["name"] == "Scoped Agent"

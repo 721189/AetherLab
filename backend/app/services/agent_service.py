@@ -31,8 +31,9 @@ class AgentService:
         self,
         agent_id: int,
         owner_id: int,
+        project_id: int,
     ) -> Optional[AgentResponse]:
-        agent = self.repo.get_by_id(agent_id, owner_id)
+        agent = self.repo.get_by_id(agent_id, owner_id, project_id)
         if agent:
             return AgentResponse.model_validate(agent)
         return None
@@ -51,10 +52,13 @@ class AgentService:
         self,
         agent_id: int,
         owner_id: int,
+        project_id: int,
         update_data: AgentUpdate,
     ) -> Optional[AgentResponse]:
         update_kwargs = update_data.model_dump(exclude_unset=True)
-        agent = self.repo.update(agent_id, owner_id, **update_kwargs)
+        agent = self.repo.update(
+            agent_id, owner_id, project_id, **update_kwargs
+        )
         if agent:
             return AgentResponse.model_validate(agent)
         return None
@@ -63,5 +67,6 @@ class AgentService:
         self,
         agent_id: int,
         owner_id: int,
+        project_id: int,
     ) -> bool:
-        return self.repo.archive(agent_id, owner_id)
+        return self.repo.archive(agent_id, owner_id, project_id)

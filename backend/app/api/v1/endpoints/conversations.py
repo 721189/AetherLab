@@ -87,7 +87,9 @@ def get_conversation(
     db: Session = Depends(get_db),
 ):
     service = ConversationService(db)
-    conv = service.get_conversation(conv_id, current_user.id)
+    conv = service.get_conversation(
+        conv_id, current_user.id, project_id
+    )
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return conv
@@ -108,7 +110,9 @@ def update_conversation(
     db: Session = Depends(get_db),
 ):
     service = ConversationService(db)
-    conv = service.update_conversation(conv_id, current_user.id, data)
+    conv = service.update_conversation(
+        conv_id, current_user.id, project_id, data
+    )
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return conv
@@ -133,7 +137,9 @@ def delete_conversation(
     """Soft-delete (archive) a conversation. It is hidden from queries but
     retained in the database."""
     service = ConversationService(db)
-    archived = service.archive_conversation(conv_id, current_user.id)
+    archived = service.archive_conversation(
+        conv_id, current_user.id, project_id
+    )
     if not archived:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return None
@@ -161,11 +167,15 @@ def send_message(
     service = ConversationService(db)
 
     # Ensure the conversation exists and is owned by the caller.
-    if not service.get_conversation(conv_id, current_user.id):
+    if not service.get_conversation(conv_id, current_user.id, project_id):
         raise HTTPException(status_code=404, detail="Conversation not found")
 
     result = service.send_message(
-        conv_id, current_user.id, message_data.content, message_data.agent_id
+        conv_id,
+        current_user.id,
+        project_id,
+        message_data.content,
+        message_data.agent_id,
     )
     if not result:
         raise HTTPException(status_code=404, detail="Conversation not found")
@@ -199,7 +209,9 @@ def list_messages(
     in one request.
     """
     service = ConversationService(db)
-    messages = service.list_messages(conv_id, current_user.id, skip, limit)
+    messages = service.list_messages(
+        conv_id, current_user.id, project_id, skip, limit
+    )
     if messages is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return messages
@@ -225,7 +237,9 @@ def archive_message(
     """Soft-delete (archive) a single message. It is hidden from the message
     list and pagination counts but retained in the database."""
     service = ConversationService(db)
-    archived = service.archive_message(conv_id, current_user.id, message_id)
+    archived = service.archive_message(
+        conv_id, current_user.id, project_id, message_id
+    )
     if not archived:
         raise HTTPException(status_code=404, detail="Message not found")
     return None
@@ -257,11 +271,15 @@ def stream_message(
     """
     service = ConversationService(db)
     # Eager ownership check: fail fast with a 404 for non-owners.
-    if not service.get_conversation(conv_id, current_user.id):
+    if not service.get_conversation(conv_id, current_user.id, project_id):
         raise HTTPException(status_code=404, detail="Conversation not found")
 
     exchange_stream = service.stream_chat(
-        conv_id, current_user.id, message_data.content, message_data.agent_id
+        conv_id,
+        current_user.id,
+        project_id,
+        message_data.content,
+        message_data.agent_id,
     )
 
     def event_stream() -> Iterator[str]:
