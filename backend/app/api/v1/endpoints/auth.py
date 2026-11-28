@@ -42,6 +42,7 @@ router = APIRouter(
 @limiter.limit("3/minute")
 def register(
     request: Request,
+    response: Response,
     user: UserCreate,
     db=Depends(get_db),
 ):
@@ -180,6 +181,7 @@ def logout(
 @limiter.limit("10/minute")
 def verify_email(
     request: Request,
+    response: Response,
     token: str,
     db=Depends(get_db),
 ):
@@ -201,6 +203,7 @@ def verify_email(
 @limiter.limit("3/minute")
 def resend_verification(
     request: Request,
+    response: Response,
     data: EmailSchema,
     db=Depends(get_db),
 ):

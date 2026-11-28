@@ -12,7 +12,7 @@ interface — adding a provider never adds an endpoint.
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 
 from app.core.rate_limiter import limiter
@@ -44,6 +44,7 @@ def _provider(source: str):
 @limiter.limit("30/minute")
 async def search_scenes(
     request: Request,
+    response: Response,
     lat: float = Query(..., ge=-90, le=90),
     lon: float = Query(..., ge=-180, le=180),
     source: str = Query("nasa"),
@@ -67,6 +68,7 @@ async def search_scenes(
 @limiter.limit("30/minute")
 async def scene_metadata(
     request: Request,
+    response: Response,
     scene_id: str,
     source: str = Query("nasa"),
     current_user: User = Depends(get_current_user),
@@ -98,6 +100,7 @@ class ObservationRequest(BaseModel):
 @limiter.limit("10/minute")
 async def retrieve_observations(
     request: Request,
+    response: Response,
     body: ObservationRequest,
     db=Depends(get_db),
     current_user: User = Depends(get_current_user),
