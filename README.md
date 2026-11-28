@@ -314,6 +314,9 @@ All routes are versioned under `/api/v1`. `docs/` serves an interactive OpenAPI/
 |--------|------|------|-------------|
 | `GET` | `/api/v1/health` | ❌ | Liveness probe: `{"status":"ok","database":"connected"\|"unavailable"}` |
 
+The API container healthcheck calls this same path. It checks that the process
+can serve HTTP and is not a dependency-readiness probe.
+
 ### Projects
 
 | Method | Path | Auth | Description |
