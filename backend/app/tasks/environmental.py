@@ -114,27 +114,7 @@ async def collect_for_location_async(
         return summary
     finally:
         weather_db.close()
-        air_db.close()patibility (best-effort).
-        if summary["weather"] or summary["air_quality"]:
-            try:
-                payload = EnvironmentalIngestionService.derive_reading_payload(
-                    lat,
-                    lon,
-                    location_name,
-                    weather_obs if isinstance(weather_obs, list) else [],
-                    air_obs if isinstance(air_obs, list) else [],
-                )
-                if payload:
-                    from app.services.environmental_service import EnvironmentalService
-
-                    EnvironmentalService(db).save_reading(payload)
-            except Exception:
-                pass  # canonical data is already persisted; snapshot is optional
-
-        return summary
-    finally:
-        db.close()
-
+        air_db.close()
 
 def collect_for_location(lat: float, lon: float, location_name: str) -> Dict[str, Any]:
     """Synchronous entry point wrapping the async orchestration.

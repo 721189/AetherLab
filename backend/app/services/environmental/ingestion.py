@@ -328,7 +328,7 @@ class EnvironmentalIngestionService:
         location_name: str = "",
         source: str = "nasa",
     ) -> List[EnvironmentalObservation]:
-        provider = ProviderRegistry.get(source)
+        provider = ProviderRegistry.get_satellite(source)
         scenes = await provider.search(lat, lon)
         if not scenes:
             raise RuntimeError(f"No scenes found for {source} at ({lat}, {lon})")
