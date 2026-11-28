@@ -54,7 +54,7 @@ def _resolve_storage_uri() -> str:
 
         client = redis.Redis.from_url(redis_url, socket_connect_timeout=1)
         client.ping()
-        logger.info("Rate limiter using distributed Redis storage: %s", redis_url)
+        logger.info("Rate limiter using distributed Redis storage")
         return redis_url
     except Exception as exc:
         if settings.APP_ENV in ("staging", "production"):
@@ -65,7 +65,7 @@ def _resolve_storage_uri() -> str:
                 "REDIS_URL is unreachable and APP_ENV=production: refusing to "
                 "start with per-process rate-limit storage (limits would be "
                 f"multiplied by the replica count). Fix Redis connectivity. "
-                f"Underlying error: {exc.__class__.__name__}: {exc}"
+                f"Underlying error type: {exc.__class__.__name__}"
             ) from exc
         logger.warning(
             "Redis unreachable (%s); rate limiter falling back to per-process "
