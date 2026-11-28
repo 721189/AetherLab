@@ -90,50 +90,53 @@ async def collect_for_location_async(
             _safe(weather_ingestion.ingest_weather(lat, lon, location_name), "weather"),
             _safe(air_ingestion.ingest_air_quality(lat, lon, location_name), "air quality"),
         )
-        # Commit each session independently so one failing ingestion does not
-        # roll back the other's successful work.
-        for db in (weather_db, air_db):
+        def finish_session(db, observations, label):
+            if isinstance(observations, dict) and "error" in observations:
+                db.rollback()
+                return observations
+            if not isinstance(observations, list):
+                db.rollback()
+                return {"error": f"{label} ingestion returned an invalid result"}
             try:
                 db.commit()
-            except Exception:
+            except Exception as exc:
                 db.rollback()
+                return {"error": f"{label} persistence failed: {exc}"}
+            return observations
+
+        weather_obs = finish_session(weather_db, weather_obs, "weather")
+        air_obs = finish_session(air_db, air_obs, "air quality")
 
         if isinstance(weather_obs, list) and weather_obs:
             summary["weather"] = True
         else:
-            summary["weather_error"] = weather_obs.get("error", "no data")
+            summary["weather_error"] = (
+                weather_obs.get("error", "no data")
+                if isinstance(weather_obs, dict)
+                else "no data"
+            )
         if isinstance(air_obs, list) and air_obs:
             summary["air_quality"] = True
         else:
-            summary["air_quality_error"] = air_obs.get("error", "no data")
+            summary["air_quality_error"] = (
+                air_obs.get("error", "no data")
+                if isinstance(air_obs, dict)
+                else "no data"
+            )
 
-        # Derived legacy snapshot for API compatibility.
-        summary["reading"] = EnvironmentalIngestionService.derive_reading_payload(
-            lat, lon, location_name, weather_obs, air_obs
+        reading = EnvironmentalIngestionService.derive_reading_payload(
+            lat,
+            lon,
+            location_name,
+            weather_obs if isinstance(weather_obs, list) else [],
+            air_obs if isinstance(air_obs, list) else [],
         )
+        if reading is not None:
+            summary["reading"] = reading
         return summary
     finally:
         weather_db.close()
-        air_db.close()patibility (best-effort).
-        if summary["weather"] or summary["air_quality"]:
-            try:
-                payload = EnvironmentalIngestionService.derive_reading_payload(
-                    lat,
-                    lon,
-                    location_name,
-                    weather_obs if isinstance(weather_obs, list) else [],
-                    air_obs if isinstance(air_obs, list) else [],
-                )
-                if payload:
-                    from app.services.environmental_service import EnvironmentalService
-
-                    EnvironmentalService(db).save_reading(payload)
-            except Exception:
-                pass  # canonical data is already persisted; snapshot is optional
-
-        return summary
-    finally:
-        db.close()
+        air_db.close()
 
 
 def collect_for_location(lat: float, lon: float, location_name: str) -> Dict[str, Any]:

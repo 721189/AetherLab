@@ -179,6 +179,14 @@ class TestAveragingPeriodSemantics:
         with pytest.raises(ValueError):
             calculate_aqi("pm25", 12.0, averaging_period="1-hour")
 
+    def test_instantaneous_input_is_retained_as_non_standard(self):
+        result = calculate_aqi_detailed(
+            "pm25", 12.0, averaging_period="instantaneous"
+        )
+        assert result.aqi == 56
+        assert result.averaging_period == "instantaneous"
+        assert result.methodology_status == "non_standard_averaging"
+
     def test_correct_window_accepted(self):
         assert calculate_aqi("pm25", 12.0, averaging_period="24h") == 56
 

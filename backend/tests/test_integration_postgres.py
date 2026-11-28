@@ -2,14 +2,18 @@
 
 The main suite runs on in-memory SQLite (fast, hermetic) — but SQLite cannot
 verify migrations, real constraints, server defaults or concurrency behaviour.
-These tests run against a REAL PostgreSQL instance and are skipped unless the
-``TEST_DATABASE_URL`` environment variable points at one.
+These tests run against REAL PostgreSQL and Redis instances and are skipped
+unless the ``TEST_DATABASE_URL`` environment variable points at PostgreSQL.
+When enabled, the configured Redis service is required for the distributed
+rate-limiter assertion; an in-memory fallback fails the test.
 
 Local usage:
 
     docker run -d --name aetherlab-test-pg -e POSTGRES_PASSWORD=test \
         -p 5433:5432 postgres:17-alpine
+    docker run -d --name aetherlab-test-redis -p 6379:6379 redis:7-alpine
     TEST_DATABASE_URL=postgresql+psycopg://postgres:test@localhost:5433/postgres \
+        REDIS_URL=redis://localhost:6379/0 \
         pytest -m integration
 """
 
@@ -156,3 +160,11 @@ class TestRealDatabaseBehaviour:
         rows = pg_session.query(RefreshToken).filter_by(user_id=user.id).all()
         assert len(rows) == 2
         assert {r.family_id for r in rows} == {family}
+
+
+class TestRedisRateLimitBackend:
+    def test_configured_redis_is_used_for_distributed_rate_limiting(self):
+        from app.core.config import settings
+        from app.core.rate_limiter import limiter
+
+        assert limiter._storage_uri == settings.REDIS_URL

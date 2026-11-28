@@ -40,6 +40,11 @@ def fake_db(monkeypatch):
     """
     created: list = []
     calls = {"weather": 0, "air_quality": 0}
+    import app.services.environmental as env_pkg
+
+    derive_reading_payload = (
+        env_pkg.EnvironmentalIngestionService.derive_reading_payload
+    )
 
     def _obs(variable, value, unit, source, name):
         return EnvironmentalObservation(
@@ -74,6 +79,10 @@ def fake_db(monkeypatch):
             created.extend(observations)
             return observations
 
+        @staticmethod
+        def derive_reading_payload(*args, **kwargs):
+            return derive_reading_payload(*args, **kwargs)
+
         async def ingest_satellite(self, lat, lon, location_name="", source="nasa"):
             # Delegates to the registry exactly like the real implementation,
             # so tests can patch ProviderRegistry independently.
@@ -89,16 +98,33 @@ def fake_db(monkeypatch):
             return observations
 
     class FakeSession:
+        def __init__(self):
+            self.commit_calls = 0
+            self.rollback_calls = 0
+            self.close_calls = 0
+            self.fail_commit = False
+
+        def commit(self):
+            self.commit_calls += 1
+            if self.fail_commit:
+                raise RuntimeError("simulated commit failure")
+
+        def rollback(self):
+            self.rollback_calls += 1
+
         def close(self):
-            pass
+            self.close_calls += 1
 
-    monkeypatch.setattr(
-        env_tasks, "_session", lambda: FakeSession(), raising=True
-    )
-    import app.services.environmental as env_pkg
+    sessions = []
 
+    def make_session():
+        session = FakeSession()
+        sessions.append(session)
+        return session
+
+    monkeypatch.setattr(env_tasks, "_session", make_session, raising=True)
     monkeypatch.setattr(env_pkg, "EnvironmentalIngestionService", FakeIngestion)
-    return created, calls
+    return created, calls, sessions
 
 
 def test_celery_app_configuration() -> None:
@@ -144,19 +170,22 @@ def test_collect_location_stores_weather_and_air_quality(
 ) -> None:
     from app.tasks.environmental import collect_location
 
-    created, _ = fake_db
+    created, _, sessions = fake_db
     result = collect_location.apply(args=(51.5, -0.12, "London")).get()
     assert result["location"] == "London"
     assert result["weather"] is True
     assert result["air_quality"] is True
     assert len(created) == 2
+    assert [session.commit_calls for session in sessions] == [1, 1]
+    assert [session.rollback_calls for session in sessions] == [0, 0]
+    assert [session.close_calls for session in sessions] == [1, 1]
 
 
 def test_collect_location_executes_environmental_fetches(
     eager_celery, fake_db
 ) -> None:
     """Regression guard for the sync/async execution-model mismatch."""
-    created, calls = fake_db
+    created, calls, _ = fake_db
     from app.tasks.environmental import collect_location
 
     result = collect_location.apply(args=(28.6139, 77.2090, "New Delhi")).get()
@@ -165,11 +194,10 @@ def test_collect_location_executes_environmental_fetches(
     assert calls["air_quality"] == 1
     # Real results -- never coroutine objects.
     assert isinstance(result, dict)
-    assert result == {
-        "location": "New Delhi",
-        "weather": True,
-        "air_quality": True,
-    }
+    assert result["location"] == "New Delhi"
+    assert result["weather"] is True
+    assert result["air_quality"] is True
+    assert isinstance(result["reading"], dict)
     persisted = {o.variable: o for o in created}
     assert persisted["temperature"].value == 21.5
     assert persisted["pm25"].value == 12.5
@@ -181,7 +209,7 @@ def test_collect_location_uses_the_canonical_ingestion_path(
     eager_celery, fake_db
 ) -> None:
     """Canonical EnvironmentalObservations, not legacy flattened dicts."""
-    created, _ = fake_db
+    created, _, _ = fake_db
     from app.tasks.environmental import collect_location
 
     collect_location.apply(args=(10.0, 20.0, "X")).get()
@@ -270,7 +298,7 @@ def test_collect_all_locations_fans_out_per_location(
     ]
     monkeypatch.setattr(env_tasks, "discover_locations", lambda: custom)
 
-    created, _ = fake_db
+    created, _, _ = fake_db
     summary = collect_all_locations.apply().get()
 
     assert summary["dispatched"] == 2
@@ -310,9 +338,19 @@ def test_provider_failure_does_not_abort_the_batch(eager_celery, monkeypatch) ->
     """A network error for one source must not lose the other source."""
     recorded: list = []
 
+    import app.services.environmental as env_pkg
+
+    derive_reading_payload = (
+        env_pkg.EnvironmentalIngestionService.derive_reading_payload
+    )
+
     class FlakyIngestion:
         def __init__(self, db):
             self.db = db
+
+        @staticmethod
+        def derive_reading_payload(*args, **kwargs):
+            return derive_reading_payload(*args, **kwargs)
 
         async def ingest_weather(self, lat, lon, name):
             raise RuntimeError("connection reset")
@@ -327,12 +365,28 @@ def test_provider_failure_does_not_abort_the_batch(eager_celery, monkeypatch) ->
             return [obs]
 
     class FakeSession:
+        def __init__(self):
+            self.commit_calls = 0
+            self.rollback_calls = 0
+            self.close_calls = 0
+
+        def commit(self):
+            self.commit_calls += 1
+
+        def rollback(self):
+            self.rollback_calls += 1
+
         def close(self):
-            pass
+            self.close_calls += 1
 
-    monkeypatch.setattr(env_tasks, "_session", lambda: FakeSession())
-    import app.services.environmental as env_pkg
+    sessions = []
 
+    def make_session():
+        session = FakeSession()
+        sessions.append(session)
+        return session
+
+    monkeypatch.setattr(env_tasks, "_session", make_session)
     monkeypatch.setattr(env_pkg, "EnvironmentalIngestionService", FlakyIngestion)
 
     from app.tasks.environmental import collect_location
@@ -342,6 +396,48 @@ def test_provider_failure_does_not_abort_the_batch(eager_celery, monkeypatch) ->
     assert "weather_error" in result
     assert result["air_quality"] is True
     assert len(recorded) == 1  # only the air-quality reading persisted
+    assert [session.rollback_calls for session in sessions] == [1, 0]
+    assert [session.commit_calls for session in sessions] == [0, 1]
+    assert [session.close_calls for session in sessions] == [1, 1]
+
+
+def test_collect_location_rolls_back_a_failed_commit_without_losing_other_source(
+    eager_celery, fake_db, monkeypatch
+) -> None:
+    _, _, _ = fake_db
+
+    class FailingSession:
+        def __init__(self, fail_commit=False):
+            self.fail_commit = fail_commit
+            self.commit_calls = 0
+            self.rollback_calls = 0
+            self.close_calls = 0
+
+        def commit(self):
+            self.commit_calls += 1
+            if self.fail_commit:
+                raise RuntimeError("simulated commit failure")
+
+        def rollback(self):
+            self.rollback_calls += 1
+
+        def close(self):
+            self.close_calls += 1
+
+    sessions = [FailingSession(fail_commit=True), FailingSession()]
+    session_iter = iter(sessions)
+    monkeypatch.setattr(env_tasks, "_session", lambda: next(session_iter))
+
+    from app.tasks.environmental import collect_location
+
+    result = collect_location.apply(args=(28.6, 77.2, "Delhi")).get()
+
+    assert result["weather"] is False
+    assert "weather persistence failed" in result["weather_error"]
+    assert result["air_quality"] is True
+    assert sessions[0].rollback_calls == 1
+    assert sessions[1].commit_calls == 1
+    assert [session.close_calls for session in sessions] == [1, 1]
 
 
 def test_task_boundary_uses_a_single_event_loop_per_task(eager_celery) -> None:

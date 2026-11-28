@@ -58,7 +58,7 @@ except ImportError:
 # Marker registration (use: pytest -m load --run-load)
 # ---------------------------------------------------------------------------
 
-pytest.mark.load  # noqa: F821  (marker registered below via pytest.ini)
+
 
 
 def _ngrok_tunnel(port: int = 8000) -> str:
@@ -92,13 +92,9 @@ class TestSoakReadinessChecks:
     """
 
     @pytest.mark.load
-    def test_app_starts_for_load_testing(self):
-        from fastapi.testclient import TestClient
-        from app.main import create_app
-
-        client = TestClient(create_app())
-        resp = client.get("/health/live")
-        assert resp.status_code in (200, 503)
+    def test_app_starts_for_load_testing(self, client):
+        resp = client.get("/api/v1/health")
+        assert resp.status_code == 200
 
     @pytest.mark.load
     def test_provider_quota_initialized(self):

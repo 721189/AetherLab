@@ -27,6 +27,9 @@ Workflow coverage
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from uuid import uuid4
+
 import pytest
 
 try:
@@ -34,46 +37,37 @@ try:
 except ImportError:
     sync_playwright = None  # type: ignore[assignment,misc]
 
-try:
-    from fastapi.testclient import TestClient
-except ImportError:
-    TestClient = None  # type: ignore[assignment,misc]
+def _auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
 
 
-# ---------------------------------------------------------------------------
-# Markers
-# ---------------------------------------------------------------------------
-
-pytest.mark.e2e  # noqa: F821 (marker registered via pytest.ini)
-
-
-class TestE2EHeathAndReadiness:
+class TestE2EHealthAndReadiness:
     """Lightweight E2E checks that do not require external providers."""
 
     @pytest.mark.e2e
-    def test_health_live_returns_ok_or_degraded(self):
-        if TestClient is None:
-            pytest.skip("fastapi not available")
-        from app.main import create_app
-        client = TestClient(create_app())
-        resp = client.get("/health/live")
-        # Live may return 200 (ready) or 503 (dependency down); both are valid
-        # "I am alive and reporting" outcomes.
-        assert resp.status_code in (200, 503)
+    def test_health_endpoint_reports_database_connectivity(self, client):
+        resp = client.get("/api/v1/health")
+        assert resp.status_code == 200
         body = resp.json()
-        assert isinstance(body, dict)
-        assert "status" in body
+        assert body == {"status": "ok", "database": "connected"}
 
     @pytest.mark.e2e
-    def test_health_ready_dependencies(self):
-        if TestClient is None:
-            pytest.skip("fastapi not available")
-        from app.main import create_app
-        client = TestClient(create_app())
-        resp = client.get("/health/ready")
-        assert resp.status_code in (200, 503)
-        body = resp.json()
-        assert "checks" in body or "status" in body
+    def test_health_endpoint_reports_database_failure(self, client, monkeypatch):
+        from app.dependencies.database import get_db
+        from app.main import app
+
+        class BrokenSession:
+            def execute(self, statement):
+                raise RuntimeError("database unavailable")
+
+        monkeypatch.setitem(
+            app.dependency_overrides,
+            get_db,
+            lambda: BrokenSession(),
+        )
+        resp = client.get("/api/v1/health")
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "ok", "database": "unavailable"}
 
 
 class TestE2EMonitorLocationWorkflow:
@@ -84,14 +78,13 @@ class TestE2EMonitorLocationWorkflow:
     """
 
     @pytest.mark.e2e
-    def test_current_conditions_route_exists(self):
-        if TestClient is None:
-            pytest.skip("fastapi not available")
-        from app.main import create_app
-        client = TestClient(create_app())
-        resp = client.get("/api/v1/environment/current?lat=40.7&lon=-74.0")
-        # May be 401 (no auth), 422 (missing params), or 200 with data.
-        assert resp.status_code in (200, 401, 403, 422)
+    def test_latest_environmental_route_returns_a_list(self, client):
+        resp = client.get(
+            "/api/v1/environmental/latest",
+            params={"location_name": "New York", "limit": 10},
+        )
+        assert resp.status_code == 200
+        assert isinstance(resp.json(), list)
 
 
 class TestE2EAskQuestionWorkflow:
@@ -102,19 +95,29 @@ class TestE2EAskQuestionWorkflow:
     """
 
     @pytest.mark.e2e
-    def test_conversation_create_roundtrip(self):
-        if TestClient is None:
-            pytest.skip("fastapi not available")
-        from app.main import create_app
-        client = TestClient(create_app())
-        resp = client.post(
-            "/api/v1/conversations",
-            json={"title": "E2E question", "visibility": "public"},
+    def test_conversation_create_roundtrip(self, client):
+        from tests.conftest import register_and_verify
+
+        token, _ = register_and_verify(
+            client,
+            f"e2e-{uuid4().hex}@example.com",
         )
-        assert resp.status_code in (200, 401, 403, 422)
-        if resp.status_code == 200:
-            data = resp.json()
-            assert "id" in data or "conversation_id" in data
+        project = client.post(
+            "/api/v1/projects/",
+            json={"name": "E2E project"},
+            headers=_auth(token),
+        )
+        assert project.status_code == 201, project.text
+        project_id = project.json()["id"]
+
+        resp = client.post(
+            f"/api/v1/projects/{project_id}/conversations",
+            json={"title": "E2E question"},
+            headers=_auth(token),
+        )
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["title"] == "E2E question"
+        assert resp.json()["project_id"] == project_id
 
 
 class TestE2ESatelliteWorkflow:
@@ -125,25 +128,47 @@ class TestE2ESatelliteWorkflow:
     """
 
     @pytest.mark.e2e
-    def test_scene_discovery_endpoint_structure(self):
-        if TestClient is None:
-            pytest.skip("fastapi not available")
-        from app.main import create_app
-        client = TestClient(create_app())
-        resp = client.post(
-            "/api/v1/satellite/scenes/discover",
-            json={
-                "source": "sentinel2",
-                "bbox": [0.0, 0.0, 1.0, 1.0],
-                "start_date": "2026-01-01",
-                "end_date": "2026-12-31",
-            },
+    def test_scene_search_returns_the_current_endpoint_envelope(
+        self, client, monkeypatch
+    ):
+        from tests.conftest import register_and_verify
+        from app.services.environmental import ProviderRegistry
+        from app.services.providers.satellite import SatelliteScene
+
+        token, _ = register_and_verify(
+            client,
+            f"e2e-satellite-{uuid4().hex}@example.com",
         )
-        assert resp.status_code in (200, 400, 401, 403, 422)
-        if resp.status_code == 200:
-            data = resp.json()
-            assert isinstance(data, dict)
-            assert "items" in data or "scenes" in data
+        scene = SatelliteScene(
+            scene_id="POWER-2026-08-24",
+            source="nasa",
+            dataset="POWER",
+            product="reanalysis-daily-point",
+            processing_level="L3",
+            resolution="55 km",
+            acquisition_time=datetime(2026, 8, 24, tzinfo=timezone.utc),
+        )
+
+        class FakeSatelliteProvider:
+            async def search(self, lat, lon):
+                return [scene]
+
+        monkeypatch.setattr(
+            ProviderRegistry,
+            "get_satellite",
+            staticmethod(lambda source: FakeSatelliteProvider()),
+        )
+        resp = client.get(
+            "/api/v1/satellite/scenes",
+            params={"lat": 28.6, "lon": 77.2, "source": "nasa"},
+            headers=_auth(token),
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {
+            "source": "nasa",
+            "count": 1,
+            "scenes": [scene.to_dict()],
+        }
 
 
 class TestE2EPlaywrightFrontend:
@@ -170,7 +195,9 @@ class TestE2EPlaywrightFrontend:
     def test_api_client_ts_exists(self):
         """Verify the frontend API client abstraction exists so the
         React Query -> FastAPI contract is wired."""
-        import pathlib
-        client_path = pathlib.Path("frontend/src/lib/api/client.ts")
+        from pathlib import Path
+
+        project_root = Path(__file__).resolve().parents[2]
+        client_path = project_root / "frontend/lib/api/client.ts"
         assert client_path.exists(), f"Missing {client_path}"
 

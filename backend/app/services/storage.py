@@ -23,9 +23,8 @@ a duplicate. This makes re-processing idempotent across Celery retries.
 from __future__ import annotations
 
 import hashlib
-import os
 import time
-from pathlib import Path, PurePath
+from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
@@ -83,12 +82,54 @@ class _LocalStore:
     def __init__(self, root: str) -> None:
         self.root = Path(root)
 
+    @staticmethod
+    def _validate_key(key: str) -> str:
+        if not isinstance(key, str) or not key:
+            raise ValueError("Object key must be a non-empty string")
+        if "\x00" in key or any(ord(char) < 32 for char in key):
+            raise ValueError("Object key contains invalid control characters")
+        if "\\" in key:
+            raise ValueError("Object key must use forward slashes")
+        if PureWindowsPath(key).drive:
+            raise ValueError("Object key must not contain a Windows drive")
+        if key.startswith("/"):
+            raise ValueError("Object key must be relative")
+
+        components = key.split("/")
+        if any(component in {"", ".", ".."} for component in components):
+            raise ValueError("Object key contains invalid path components")
+        return key
+
+    @staticmethod
+    def _validate_prefix(prefix: str) -> str:
+        if not isinstance(prefix, str):
+            raise ValueError("Object key prefix must be a string")
+        if not prefix:
+            return prefix
+        if "\x00" in prefix or any(ord(char) < 32 for char in prefix):
+            raise ValueError("Object key prefix contains invalid control characters")
+        if "\\" in prefix or prefix.startswith("/"):
+            raise ValueError("Object key prefix must be relative")
+        if PureWindowsPath(prefix).drive:
+            raise ValueError("Object key prefix must not contain a Windows drive")
+
+        components = prefix.split("/")
+        if ".." in components or "." in components:
+            raise ValueError("Object key prefix contains invalid path components")
+        return prefix
+
+    def _validate_resolved_path(self, key: str) -> Path:
+        logical_key = self._validate_key(key)
+        object_root = (self.root / "object_store").resolve()
+        target = (object_root / logical_key).resolve()
+        try:
+            target.relative_to(object_root)
+        except ValueError as exc:
+            raise ValueError("Object key resolves outside the object-store root") from exc
+        return target
+
     def _full_path(self, key: str) -> Path:
-        if key.startswith("satellite_products/"):
-            rel = key[len("satellite_products/") :]
-        else:
-            rel = key
-        return self.root / "object_store" / rel
+        return self._validate_resolved_path(key)
 
     def put(
         self,
@@ -118,16 +159,21 @@ class _LocalStore:
             path.unlink()
 
     def list(self, prefix: str = "") -> List[str]:
-        base = self.root / "object_store"
-        if prefix:
-            base = base / prefix
-        if not base.is_dir():
+        prefix = self._validate_prefix(prefix)
+        object_root = (self.root / "object_store").resolve()
+        if not object_root.is_dir():
             return []
         out: List[str] = []
-        for p in base.rglob("*"):
+        for p in object_root.rglob("*"):
             if p.is_file():
-                rel = p.relative_to(base.parent)
-                out.append(str(rel).replace(os.sep, "/"))
+                resolved = p.resolve()
+                try:
+                    resolved.relative_to(object_root)
+                except ValueError:
+                    continue
+                key = resolved.relative_to(object_root).as_posix()
+                if key.startswith(prefix):
+                    out.append(key)
         return sorted(out)
 
     def checksum(self, key: str) -> str:
@@ -288,16 +334,15 @@ class ObjectStoreService:
 
     Usage::
 
-        store = ObjectStoreService.get()          # singleton-ish, config-driven
-        key = store.put(product_bytes, source=..., scene_id=..., ext="tif")
-        data = store.get(key)
-        url = store.presigned_download_url(key)
+        key = ObjectStoreService.put(product_bytes, source=..., scene_id=..., ext="tif")
+        data = ObjectStoreService.get(key)
+        url = ObjectStoreService.presigned_download_url(key)
     """
 
     _instance: Optional[Any] = None  # lazily created backend
 
     @classmethod
-    def get(cls) -> Any:
+    def _get_backend(cls) -> Any:
         """Return the configured backend, creating it on first call.
 
         Returns None when object storage is disabled (no endpoint configured).
@@ -328,7 +373,7 @@ class ObjectStoreService:
 
     @staticmethod
     def _require_backend() -> Any:
-        backend = ObjectStoreService.get()
+        backend = ObjectStoreService._get_backend()
         if backend is None:
             raise ObjectStoreDisabledError(
                 "Object storage is not configured. "
