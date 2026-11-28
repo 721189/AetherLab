@@ -43,22 +43,34 @@ def _obs(variable, value, unit, source, location, lat, lon, **kw):
 
 def seed(db_session):
     """Two locations; weather + pollutants as CANONICAL observations."""
+    from app.models.monitored_location import MonitoredLocation
+
+    delhi = MonitoredLocation(
+        name="Delhi", latitude=28.61, longitude=77.21, user_id=None
+    )
+    mumbai = MonitoredLocation(
+        name="Mumbai", latitude=19.07, longitude=72.87, user_id=None
+    )
+    db_session.add_all([delhi, mumbai])
+    db_session.flush()
     rows = [
         _obs("pm25", 40.0, "ug/m3", "openaq", "Delhi", 28.61, 77.21,
-             provenance={"site_id": "DL-1"}),
-        _obs("no2", 50.0, "ug/m3", "openaq", "Delhi", 28.61, 77.21),
+             location_id=delhi.id, provenance={"site_id": "DL-1"}),
+        _obs("no2", 50.0, "ug/m3", "openaq", "Delhi", 28.61, 77.21,
+             location_id=delhi.id),
         _obs("temperature", 30.0, "celsius", "openweather", "Delhi",
-             28.61, 77.21),
+             28.61, 77.21, location_id=delhi.id),
         _obs("humidity", 55.0, "percent", "openweather", "Delhi",
-             28.61, 77.21),
+             28.61, 77.21, location_id=delhi.id),
         # Sentinel-style satellite observation with full provenance.
         _obs("no2_column", 1.8e-4, "mol/m2", "copernicus", "Delhi",
              28.61, 77.21,
+             location_id=delhi.id,
              dataset="SENTINEL-5P", product="L2__NO2___",
              processing_level="L2", acquisition_time=datetime.now(timezone.utc),
              provenance={"scene_id": "S5P_TEST_SCENE"}),
         _obs("temperature", 27.0, "celsius", "openweather", "Mumbai",
-             19.07, 72.87),
+             19.07, 72.87, location_id=mumbai.id),
     ]
     db_session.add_all(rows)
     db_session.commit()
@@ -81,7 +93,9 @@ class TestQueryPlanner:
 class TestEvidenceBuilder:
     def test_builds_derived_metrics_with_uncertainty(self, db_session):
         seed(db_session)
-        evidence = EvidenceBuilder(db_session).build("temperature trend in Delhi")
+        evidence = EvidenceBuilder(db_session, owner_id=1).build(
+            "temperature trend in Delhi"
+        )
 
         names = {m.name for m in evidence.derived_metrics}
         assert "temperature_mean" in names
@@ -92,7 +106,9 @@ class TestEvidenceBuilder:
 
     def test_aqi_nowcast_carries_methodology_status(self, db_session):
         seed(db_session)
-        evidence = EvidenceBuilder(db_session).build("Delhi air quality (AQI)")
+        evidence = EvidenceBuilder(db_session, owner_id=1).build(
+            "Delhi air quality (AQI)"
+        )
         nowcast = next(
             (m for m in evidence.derived_metrics if m.name == "aqi_nowcast"), None
         )
@@ -103,14 +119,16 @@ class TestEvidenceBuilder:
 
     def test_location_filtering_excludes_other_cities(self, db_session):
         seed(db_session)
-        evidence = EvidenceBuilder(db_session).build("humidity in Delhi")
+        evidence = EvidenceBuilder(db_session, owner_id=1).build("humidity in Delhi")
         locations = {o["location"] for o in evidence.observations}
         assert locations <= {"Delhi"}
 
     def test_no_data_reports_caveat_and_zero_confidence(self, db_session):
         # Nothing seeded -> "Delhi" is an UNMONITORED location (Step 8), so
         # the builder must refuse to query every location and say so.
-        evidence = EvidenceBuilder(db_session).build("temperature in Delhi")
+        evidence = EvidenceBuilder(db_session, owner_id=1).build(
+            "temperature in Delhi"
+        )
         assert evidence.observations == []
         assert evidence.location_status == "NOT_FOUND"
         assert any(
@@ -121,22 +139,79 @@ class TestEvidenceBuilder:
         self, db_session
     ):
         """A location-less environmental question over an empty database."""
-        evidence = EvidenceBuilder(db_session).build("how is the air quality?")
+        evidence = EvidenceBuilder(db_session, owner_id=1).build(
+            "how is the air quality?"
+        )
         assert evidence.location_status == "OPEN"
         assert evidence.observations == []
         assert any("No stored observations" in n for n in evidence.notes)
 
     def test_completeness_reported_for_missing_variables(self, db_session):
         seed(db_session)
-        evidence = EvidenceBuilder(db_session).build("pm25 and o3 in Delhi")
+        evidence = EvidenceBuilder(db_session, owner_id=1).build(
+            "pm25 and o3 in Delhi"
+        )
         assert 0.0 <= evidence.data_completeness < 1.0
         assert any("without data" in n for n in evidence.notes)
+
+    def test_evidence_is_scoped_to_owner_and_global_locations(self, db_session):
+        from app.models.monitored_location import MonitoredLocation
+        from app.models.user import User
+
+        owner_a = User(
+            email="evidence-a@example.com",
+            hashed_password="not-a-login-credential",
+        )
+        owner_b = User(
+            email="evidence-b@example.com",
+            hashed_password="not-a-login-credential",
+        )
+        db_session.add_all([owner_a, owner_b])
+        db_session.flush()
+        private_location = MonitoredLocation(
+            name="Private Ridge",
+            latitude=45.0,
+            longitude=-120.0,
+            user_id=owner_b.id,
+        )
+        db_session.add(private_location)
+        db_session.flush()
+        db_session.add(
+            _obs(
+                "temperature",
+                99.0,
+                "celsius",
+                "openweather",
+                "Private Ridge",
+                45.0,
+                -120.0,
+                location_id=private_location.id,
+            )
+        )
+        db_session.commit()
+
+        hidden = EvidenceBuilder(db_session, owner_id=owner_a.id).build(
+            "temperature in Private Ridge"
+        )
+        visible = EvidenceBuilder(db_session, owner_id=owner_b.id).build(
+            "temperature in Private Ridge"
+        )
+
+        assert hidden.observations == []
+        assert hidden.location_status == "NOT_FOUND"
+        assert "Private Ridge" not in EvidenceBuilder(
+            db_session, owner_id=owner_a.id
+        )._known_locations()
+        assert visible.observations
+        assert {o["location"] for o in visible.observations} == {"Private Ridge"}
 
 
 class TestGroundedContext:
     def test_context_includes_citations_and_confidence(self, db_session):
         seed(db_session)
-        evidence = EvidenceBuilder(db_session).build("air quality in Delhi")
+        evidence = EvidenceBuilder(db_session, owner_id=1).build(
+            "air quality in Delhi"
+        )
         context = format_evidence_context(evidence)
         assert "overall confidence" in context
         assert "Source references:" in context
@@ -148,7 +223,7 @@ class TestGroundedContext:
 
         service = ConversationService(db_session)
         grounded = service._grounded_system_prompt(
-            "temperature in Delhi", "base prompt"
+            "temperature in Delhi", "base prompt", owner_id=1
         )
         assert "GROUNDING EVIDENCE" in grounded
         assert grounded.startswith("base prompt")
@@ -158,7 +233,9 @@ class TestGroundedContext:
 
         service = ConversationService(db_session)
         prompt = service._grounded_system_prompt(
-            "completely unrelated question about quantum physics", "base"
+            "completely unrelated question about quantum physics",
+            "base",
+            owner_id=1,
         )
         # No relevant observations -> plain prompt, no grounding block.
         assert prompt == "base"
@@ -217,7 +294,9 @@ class TestCanonicalEvidenceSource:
 
     def test_observation_payloads_carry_full_provenance(self, db_session):
         seed(db_session)
-        evidence = EvidenceBuilder(db_session).build("air quality in Delhi")
+        evidence = EvidenceBuilder(db_session, owner_id=1).build(
+            "air quality in Delhi"
+        )
         assert evidence.observations, "expected observations from canonical table"
         required = {
             "source", "dataset", "product", "variable", "value", "unit",
@@ -229,7 +308,9 @@ class TestCanonicalEvidenceSource:
 
     def test_satellite_provenance_survives_into_evidence(self, db_session):
         seed(db_session)
-        evidence = EvidenceBuilder(db_session).build("air quality in Delhi")
+        evidence = EvidenceBuilder(db_session, owner_id=1).build(
+            "air quality in Delhi"
+        )
         s5p = next(
             (o for o in evidence.observations if o["source"] == "copernicus"),
             None,
@@ -243,7 +324,9 @@ class TestCanonicalEvidenceSource:
     def test_series_built_from_variable_rows_not_flat_columns(self, db_session):
         """Non-weather variables (e.g. no2_column) need no schema change."""
         seed(db_session)
-        evidence = EvidenceBuilder(db_session).build("air quality in Delhi")
+        evidence = EvidenceBuilder(db_session, owner_id=1).build(
+            "air quality in Delhi"
+        )
         variables = {o["variable"] for o in evidence.observations}
         assert "no2_column" in variables
 
@@ -253,7 +336,9 @@ class TestLLMContextTraceability:
 
     def test_context_lists_values_units_sources_and_processing(self, db_session):
         seed(db_session)
-        evidence = EvidenceBuilder(db_session).build("air quality in Delhi")
+        evidence = EvidenceBuilder(db_session, owner_id=1).build(
+            "air quality in Delhi"
+        )
         context = format_evidence_context(evidence)
         assert "pm25 = 40.0 ug/m3" in context
         assert "source: openaq" in context
@@ -263,7 +348,9 @@ class TestLLMContextTraceability:
 
     def test_derived_metrics_state_their_inputs_and_method(self, db_session):
         seed(db_session)
-        evidence = EvidenceBuilder(db_session).build("temperature in Delhi")
+        evidence = EvidenceBuilder(db_session, owner_id=1).build(
+            "temperature in Delhi"
+        )
         context = format_evidence_context(evidence)
         metric = next(
             m for m in evidence.derived_metrics if m.name == "temperature_mean"
@@ -278,7 +365,7 @@ class TestUnknownLocationBehaviour:
 
     def test_unmonitored_location_is_detected_as_not_found(self, db_session):
         seed(db_session)  # Delhi / Mumbai only — no London
-        evidence = EvidenceBuilder(db_session).build("NO2 in London?")
+        evidence = EvidenceBuilder(db_session, owner_id=1).build("NO2 in London?")
         assert evidence.location_status == "NOT_FOUND"
         assert evidence.requested_location == "London"
         assert evidence.observations == []
@@ -288,14 +375,16 @@ class TestUnknownLocationBehaviour:
 
     def test_unmonitored_location_lists_supported_regions(self, db_session):
         seed(db_session)
-        evidence = EvidenceBuilder(db_session).build("NO2 in London?")
+        evidence = EvidenceBuilder(db_session, owner_id=1).build("NO2 in London?")
         joined = " ".join(evidence.notes)
         assert "Supported regions" in joined
         assert "Delhi" in joined and "Mumbai" in joined
 
     def test_no_location_mentioned_stays_open_and_queries_all(self, db_session):
         seed(db_session)
-        evidence = EvidenceBuilder(db_session).build("how is the air quality?")
+        evidence = EvidenceBuilder(db_session, owner_id=1).build(
+            "how is the air quality?"
+        )
         assert evidence.location_status == "OPEN"
         assert evidence.observations
 
@@ -320,7 +409,7 @@ class TestGroundedVsGenericModes:
         service = ConversationService(db_session)  # nothing seeded
         # No location named -> OPEN query over an empty DB -> refusal prompt.
         prompt = service._grounded_system_prompt(
-            "what is the current air quality?", "base"
+            "what is the current air quality?", "base", owner_id=1
         )
         assert "ENVIRONMENTAL ANALYSIS MODE" in prompt
         assert "Insufficient environmental evidence" in prompt
@@ -331,7 +420,7 @@ class TestGroundedVsGenericModes:
 
         seed(db_session)
         service = ConversationService(db_session)
-        prompt = service._grounded_system_prompt("NO2 in London?", "base")
+        prompt = service._grounded_system_prompt("NO2 in London?", "base", owner_id=1)
         assert "No monitored data available for London" in prompt
         assert "Do NOT invent or estimate values" in prompt
 
@@ -339,5 +428,7 @@ class TestGroundedVsGenericModes:
         from app.services.conversation_service import ConversationService
 
         service = ConversationService(db_session)
-        prompt = service._grounded_system_prompt("tell me a joke", "base")
+        prompt = service._grounded_system_prompt(
+            "tell me a joke", "base", owner_id=1
+        )
         assert prompt == "base"

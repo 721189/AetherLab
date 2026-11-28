@@ -6,7 +6,7 @@ export async function getLatest(
   limit = 10
 ): Promise<EnvironmentalSummary[]> {
   const qs = new URLSearchParams({ location_name: locationName, limit: String(limit) });
-  return apiFetch<EnvironmentalSummary[]>(`/api/v1/environmental/latest?${qs}`, {}, false);
+  return apiFetch<EnvironmentalSummary[]>(`/api/v1/environmental/latest?${qs}`);
 }
 
 export async function getHistorical(
@@ -14,11 +14,11 @@ export async function getHistorical(
   hours = 24
 ): Promise<EnvironmentalSummary[]> {
   const qs = new URLSearchParams({ location_name: locationName, hours: String(hours) });
-  return apiFetch<EnvironmentalSummary[]>(`/api/v1/environmental/historical?${qs}`, {}, false);
+  return apiFetch<EnvironmentalSummary[]>(`/api/v1/environmental/historical?${qs}`);
 }
 
 export async function getReading(id: number): Promise<EnvironmentalReading> {
-  return apiFetch<EnvironmentalReading>(`/api/v1/environmental/readings/${id}`, {}, false);
+  return apiFetch<EnvironmentalReading>(`/api/v1/environmental/readings/${id}`);
 }
 
 export async function getByGeofence(
@@ -27,7 +27,7 @@ export async function getByGeofence(
   radiusKm = 100
 ): Promise<EnvironmentalSummary[]> {
   const qs = new URLSearchParams({ lat: String(lat), lon: String(lon), radius_km: String(radiusKm) });
-  return apiFetch<EnvironmentalSummary[]>(`/api/v1/environmental/?${qs}`, {}, false);
+  return apiFetch<EnvironmentalSummary[]>(`/api/v1/environmental/?${qs}`);
 }
 
 // Known cities (name -> coords) used to place markers without needing geocoding.
