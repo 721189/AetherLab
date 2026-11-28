@@ -118,16 +118,17 @@ class _LocalStore:
             path.unlink()
 
     def list(self, prefix: str = "") -> List[str]:
-        base = self.root / "object_store"
-        if prefix:
-            base = base / prefix
-        if not base.is_dir():
+        object_root = self.root / "object_store"
+        key_prefix = "satellite_products/"
+        if not object_root.is_dir():
             return []
         out: List[str] = []
-        for p in base.rglob("*"):
+        for p in object_root.rglob("*"):
             if p.is_file():
-                rel = p.relative_to(base.parent)
-                out.append(str(rel).replace(os.sep, "/"))
+                rel = p.relative_to(object_root)
+                key = f"{key_prefix}{str(rel).replace(os.sep, '/')}"
+                if key.startswith(prefix):
+                    out.append(key)
         return sorted(out)
 
     def checksum(self, key: str) -> str:
@@ -288,16 +289,15 @@ class ObjectStoreService:
 
     Usage::
 
-        store = ObjectStoreService.get()          # singleton-ish, config-driven
-        key = store.put(product_bytes, source=..., scene_id=..., ext="tif")
-        data = store.get(key)
-        url = store.presigned_download_url(key)
+        key = ObjectStoreService.put(product_bytes, source=..., scene_id=..., ext="tif")
+        data = ObjectStoreService.get(key)
+        url = ObjectStoreService.presigned_download_url(key)
     """
 
     _instance: Optional[Any] = None  # lazily created backend
 
     @classmethod
-    def get(cls) -> Any:
+    def _get_backend(cls) -> Any:
         """Return the configured backend, creating it on first call.
 
         Returns None when object storage is disabled (no endpoint configured).
@@ -328,7 +328,7 @@ class ObjectStoreService:
 
     @staticmethod
     def _require_backend() -> Any:
-        backend = ObjectStoreService.get()
+        backend = ObjectStoreService._get_backend()
         if backend is None:
             raise ObjectStoreDisabledError(
                 "Object storage is not configured. "

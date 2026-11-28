@@ -130,9 +130,9 @@ def preprocess_concentration(pollutant: str, concentration: float) -> float:
 def validate_averaging_period(pollutant: str, averaging_period: Optional[str]) -> str:
     """Return the effective averaging period, validating against the standard.
 
-    Accepts flexible spellings ("24h", "24-hour", "24 h"). Raises ValueError
-    when the window contradicts the EPA standard for the pollutant — silently
-    computing an 'AQI' from the wrong window would be scientifically invalid.
+    Accepts flexible spellings ("24h", "24-hour", "24 h"). Explicit
+    instantaneous measurements are retained as non-standard; a different
+    averaging window raises because it contradicts the EPA standard.
     """
     standard = STANDARD_AVERAGING_PERIODS[pollutant]
     if averaging_period is None or averaging_period == "unknown":
@@ -140,6 +140,8 @@ def validate_averaging_period(pollutant: str, averaging_period: Optional[str]) -
         # surfaced as non-standard by calculate_aqi_detailed().
         return "unknown"
     compact = averaging_period.strip().lower().replace(" ", "").replace("-", "")
+    if compact in {"instantaneous", "instant"}:
+        return "instantaneous"
     aliases = {
         "1h": "1-hour", "1hour": "1-hour",
         "8h": "8-hour", "8hour": "8-hour",
@@ -291,11 +293,11 @@ def calculate_aqi_detailed(
     # 3. Averaging-period semantics.
     effective_period = validate_averaging_period(pollutant, averaging_period)
     status_notes: List[str] = []
-    if effective_period == "unknown":
+    if effective_period != STANDARD_AVERAGING_PERIODS[pollutant]:
         status = "non_standard_averaging"
         status_notes.append(
-            f"input not verified as {STANDARD_AVERAGING_PERIODS[pollutant]} averaged; "
-            "AQI is indicative only"
+            f"input averaging period {effective_period!r} is not "
+            f"{STANDARD_AVERAGING_PERIODS[pollutant]}; AQI is indicative only"
         )
     else:
         status = "standard"

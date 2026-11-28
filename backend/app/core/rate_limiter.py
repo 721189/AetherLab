@@ -86,21 +86,14 @@ def _patch_slowapi_starlette_compat() -> None:
     type, preserving the actual rate limiting.
     """
     from slowapi.extension import Limiter as _Limiter
+    from starlette.responses import Response as _StarletteResponse
 
     _original_inject = _Limiter._inject_headers  # type: ignore[attr-defined]
 
-    def _safe_inject(response, rate_limit, *args, **kwargs):
-        try:
-            from starlette.responses import Response as _StarletteResponse
-
-            if not isinstance(response, _StarletteResponse):
-                # Not a Response instance (e.g. a dict a sync endpoint returned
-                # that FastAPI will wrap later). Skip header injection but return
-                # the original value so the wrapper chain stays intact.
-                return response
-        except Exception:
+    def _safe_inject(self, response, rate_limit, *args, **kwargs):
+        if not isinstance(response, _StarletteResponse):
             return response
-        return _original_inject(response, rate_limit, *args, **kwargs)
+        return _original_inject(self, response, rate_limit, *args, **kwargs)
 
     _Limiter._inject_headers = _safe_inject  # type: ignore[attr-defined]
 
@@ -110,13 +103,25 @@ _patch_slowapi_starlette_compat()
 
 def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:
     """Return a structured 429 response when a limit is exceeded."""
-    retry_after = getattr(exc, "retry_after", None)
+    rate_limit_response = JSONResponse(
+        content={},
+        headers=dict(exc.headers) if exc.headers else {},
+    )
+    limiter._inject_headers(
+        rate_limit_response,
+        request.state.view_rate_limit,
+    )
+    headers = {
+        key: value
+        for key, value in rate_limit_response.headers.items()
+        if key.lower() not in {"content-length", "content-type"}
+    }
     return JSONResponse(
         status_code=429,
-        headers=dict(exc.headers) if exc.headers else {},
+        headers=headers,
         content={
             "detail": "Rate limit exceeded",
             "code": "rate_limit_exceeded",
-            "retry_after": str(retry_after) if retry_after is not None else None,
+            "retry_after": headers.get("retry-after"),
         },
     )

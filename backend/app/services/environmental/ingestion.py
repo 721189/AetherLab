@@ -19,7 +19,8 @@ import hashlib
 import json
 from typing import Any, Dict, List
 
-from sqlalchemy import insert
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.models.environmental_observation import EnvironmentalObservationRecord
@@ -198,21 +199,26 @@ class EnvironmentalObservationRepository:
             # Database-native dedup: ON CONFLICT DO NOTHING makes the insert
             # idempotent even under concurrent workers. The UNIQUE index on
             # observation_hash guarantees no duplicate rows.
-            stmt = insert(table).values(row_dicts)
+            dialect = self.db.get_bind().dialect.name
+            if dialect == "postgresql":
+                stmt = postgresql_insert(table).values(row_dicts)
+            elif dialect == "sqlite":
+                stmt = sqlite_insert(table).values(row_dicts)
+            else:
+                raise RuntimeError(
+                    "Idempotent observation inserts are unsupported for "
+                    f"database dialect {dialect!r}"
+                )
             stmt = stmt.on_conflict_do_nothing(
                 index_elements=["observation_hash"]
-            )
-            self.db.execute(stmt)
+            ).returning(EnvironmentalObservationRecord.id)
+            inserted_ids = self.db.execute(stmt).scalars().all()
             self.db.commit()
-            # Return the ORM rows that exist for the hashes we just inserted
-            # (query-back gives proper records with DB-generated IDs).
+            if not inserted_ids:
+                return []
             inserted = (
                 self.db.query(EnvironmentalObservationRecord)
-                .filter(
-                    EnvironmentalObservationRecord.observation_hash.in_(
-                        [rd["observation_hash"] for rd in row_dicts]
-                    )
-                )
+                .filter(EnvironmentalObservationRecord.id.in_(inserted_ids))
                 .all()
             )
             return inserted
