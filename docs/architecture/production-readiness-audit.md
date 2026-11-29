@@ -691,3 +691,19 @@ No application code or infrastructure was changed during this audit. Any future 
 - keep provider keys and credentials out of source/logs
 - document rollback and mixed-version compatibility
 - keep AI environmental answers fail closed until evidence is tenant-scoped and reproducible
+
+## 17. Post-audit security remediation state
+
+The following baseline findings were remediated on the audit branch after the
+initial review; the baseline findings above remain the evidence-based audit
+record for SHA `67ccd3bfc957...`.
+
+- Docker Compose no longer exposes PostgreSQL or Redis to all host interfaces.
+  DB and Redis ports are loopback-bound, Redis requires a password, the database
+  password is required rather than defaulting to `changeme`, and Flower is
+  loopback-bound.
+- `COOKIE_SECURE=true` is now required for `APP_ENV=staging` and
+  `APP_ENV=production`.
+- Console email delivery is fail-closed outside development/testing and no
+  longer writes verification URLs/tokens to application logs. It retains the
+  dev-only in-memory OUTBOX for test and local workflows.

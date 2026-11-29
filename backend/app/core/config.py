@@ -105,6 +105,7 @@ class Settings(BaseSettings):
         super().__init__(**kwargs)
         self._validate_secret_key()
         self._validate_required_settings()
+        self._validate_security_environment()
 
     def _validate_secret_key(self) -> None:
         if len(self.SECRET_KEY) < 32:
@@ -119,6 +120,14 @@ class Settings(BaseSettings):
     def _validate_required_settings(self) -> None:
         if not self.DATABASE_URL:
             raise ValueError("DATABASE_URL is required and cannot be empty")
+
+    def _validate_security_environment(self) -> None:
+        if self.APP_ENV in ("staging", "production"):
+            if not self.COOKIE_SECURE:
+                raise ValueError(
+                    "COOKIE_SECURE=true is required when APP_ENV=staging "
+                    "or APP_ENV=production"
+                )
 
 
 def _env_file_for(app_env: str) -> Path:

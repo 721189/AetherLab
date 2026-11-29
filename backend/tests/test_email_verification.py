@@ -1,5 +1,7 @@
 """Tests for the email-based verification flow and HttpOnly cookie sessions."""
 
+import pytest
+
 from tests.conftest import register_and_verify
 
 
@@ -146,13 +148,28 @@ class TestEmailProviderAbstraction:
         provider = get_email_provider()
         assert isinstance(provider, ResendEmailProvider)
 
-    def test_console_provider_captures_outbox_entry(self):
+    def test_console_provider_captures_outbox_entry(self, caplog):
         import asyncio
+        import logging
 
         from app.services.email_provider import OUTBOX, ConsoleEmailProvider
 
         before = len(OUTBOX)
-        asyncio.run(ConsoleEmailProvider().send_verification_email("x@y.z", "tok123"))
+        with caplog.at_level(logging.INFO, logger="aetherlab.email"):
+            asyncio.run(
+                ConsoleEmailProvider().send_verification_email("x@y.z", "tok123")
+            )
         entry = OUTBOX[before]
         assert entry["to"] == "x@y.z"
         assert "tok123" in entry["body"]
+        assert "tok123" not in caplog.text
+
+    def test_staging_and_production_require_real_email_provider(self, monkeypatch):
+        from app.core.config import settings
+        from app.services.email_provider import get_email_provider
+
+        monkeypatch.setattr(settings, "RESEND_API_KEY", "")
+        for app_env in ("staging", "production"):
+            monkeypatch.setattr(settings, "APP_ENV", app_env)
+            with pytest.raises(RuntimeError, match="RESEND_API_KEY"):
+                get_email_provider()

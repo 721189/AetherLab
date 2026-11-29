@@ -1,10 +1,37 @@
 """Tests for the security-hardening batch (items 11-20 review)."""
 
+import pytest
+
 from tests.conftest import register_and_verify
 
 
 def auth(token):
     return {"Authorization": f"Bearer {token}"}
+
+
+class TestSecurityEnvironment:
+    @pytest.mark.parametrize("app_env", ["staging", "production"])
+    def test_secure_cookies_required_outside_development(self, app_env):
+        from app.core.config import Settings
+
+        with pytest.raises(ValueError, match="COOKIE_SECURE=true"):
+            Settings(
+                APP_ENV=app_env,
+                DATABASE_URL="sqlite:///./security.db",
+                SECRET_KEY="a" * 32,
+                COOKIE_SECURE=False,
+            )
+
+    def test_secure_cookies_may_be_disabled_in_development(self):
+        from app.core.config import Settings
+
+        settings = Settings(
+            APP_ENV="development",
+            DATABASE_URL="sqlite:///./security.db",
+            SECRET_KEY="a" * 32,
+            COOKIE_SECURE=False,
+        )
+        assert settings.COOKIE_SECURE is False
 
 
 class TestImmutableIdentity:
