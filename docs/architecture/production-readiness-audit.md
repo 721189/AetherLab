@@ -701,7 +701,9 @@ record for SHA `67ccd3bfc957...`.
 - Docker Compose no longer exposes PostgreSQL or Redis to all host interfaces.
   DB and Redis ports are loopback-bound, Redis requires a password, the database
   password is required rather than defaulting to `changeme`, and Flower is
-  loopback-bound.
+  loopback-bound. API, worker, Beat, and Flower all use the same authenticated
+  Redis URL; a regression test checks this service contract without requiring
+  Docker Compose to be installed.
 - Compose passwords are restricted to URL-safe characters (`A-Z`, `a-z`,
   `0-9`, `-`, `_`) and startup rejects reserved URL characters before any
   PostgreSQL or Redis URL is assembled.

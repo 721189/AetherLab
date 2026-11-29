@@ -1,8 +1,40 @@
 """Tests for the security-hardening batch (items 11-20 review)."""
 
+import re
+from pathlib import Path
+
 import pytest
 
 from tests.conftest import register_and_verify
+
+
+class TestComposeRedisContract:
+    def test_redis_dependent_services_use_authenticated_url(self):
+        compose_path = (
+            Path(__file__).resolve().parents[2]
+            / "docker"
+            / "docker-compose.yml"
+        )
+        compose = compose_path.read_text()
+        service_blocks = re.split(r"(?m)^  (?=[a-z][a-z0-9_-]*:\s*$)", compose)
+        redis_urls = {}
+        for block in service_blocks:
+            service = re.match(r"([a-z][a-z0-9_-]*):", block)
+            if service is None:
+                continue
+            redis_url = re.search(
+                r"(?m)^      REDIS_URL:\s*(\S+)\s*$", block
+            )
+            if redis_url:
+                redis_urls[service.group(1)] = redis_url.group(1)
+
+        expected_url = "redis://:${REDIS_PASSWORD}@redis:6379/0"
+        assert redis_urls == {
+            "api": expected_url,
+            "worker": expected_url,
+            "beat": expected_url,
+            "flower": expected_url,
+        }
 
 
 def auth(token):
