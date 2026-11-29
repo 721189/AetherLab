@@ -17,7 +17,15 @@ from app.core.config import settings
 
 
 def build_engine(url: str):
-    """Create a SQLAlchemy engine, applying SQLite-specific options when needed."""
+    """Create a SQLAlchemy engine, applying dialect-specific options."""
+    # This project installs psycopg 3. SQLAlchemy defaults plain PostgreSQL
+    # URLs (postgresql:// and Render legacy postgres://) to psycopg2, which is
+    # not installed. Explicitly select psycopg 3, preserving explicit drivers.
+    if url.startswith("postgres://"):
+        url = "postgresql+psycopg://" + url[len("postgres://"):]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url[len("postgresql://"):]
+
     if url.startswith("sqlite"):
         # SQLite connections must not be shared across threads by default;
         # FastAPI resolves sync routes/dependencies on a threadpool.
