@@ -69,7 +69,10 @@ class ConsoleEmailProvider(EmailProvider):
         body = self._render_body(token)
         entry = {"to": to_email, "subject": "Verify your AetherLab account", "body": body}
         OUTBOX.append(entry)
-        logger.info("DEV EMAIL to=%s:\n%s", to_email, body)
+        logger.info(
+            "DEV EMAIL captured for %s; verification token intentionally redacted",
+            to_email,
+        )
 
 
 class ResendEmailProvider(EmailProvider):
@@ -108,8 +111,13 @@ def get_email_provider() -> EmailProvider:
     """Choose the provider from configuration.
 
     RESEND_API_KEY set  -> ResendEmailProvider
-    otherwise           -> ConsoleEmailProvider (dev: logged + captured)
+    otherwise           -> ConsoleEmailProvider (development/testing only)
     """
     if settings.RESEND_API_KEY:
         return ResendEmailProvider(settings.RESEND_API_KEY)
+    if settings.APP_ENV in ("staging", "production"):
+        raise RuntimeError(
+            "RESEND_API_KEY is required when APP_ENV=staging or "
+            "APP_ENV=production; console email delivery is unsafe"
+        )
     return ConsoleEmailProvider()

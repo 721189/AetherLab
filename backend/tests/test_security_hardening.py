@@ -1,10 +1,112 @@
 """Tests for the security-hardening batch (items 11-20 review)."""
 
+import re
+from pathlib import Path
+
+import pytest
+
 from tests.conftest import register_and_verify
+
+
+class TestComposeRedisContract:
+    def test_redis_dependent_services_use_authenticated_url(self):
+        compose_path = (
+            Path(__file__).resolve().parents[2]
+            / "docker"
+            / "docker-compose.yml"
+        )
+        compose = compose_path.read_text()
+        service_blocks = re.split(r"(?m)^  (?=[a-z][a-z0-9_-]*:\s*$)", compose)
+        redis_urls = {}
+        for block in service_blocks:
+            service = re.match(r"([a-z][a-z0-9_-]*):", block)
+            if service is None:
+                continue
+            redis_url = re.search(
+                r"(?m)^      REDIS_URL:\s*(\S+)\s*$", block
+            )
+            if redis_url:
+                redis_urls[service.group(1)] = redis_url.group(1)
+
+        expected_url = "redis://:${REDIS_PASSWORD}@redis:6379/0"
+        assert redis_urls == {
+            "api": expected_url,
+            "worker": expected_url,
+            "beat": expected_url,
+            "flower": expected_url,
+        }
 
 
 def auth(token):
     return {"Authorization": f"Bearer {token}"}
+
+
+class TestSecurityEnvironment:
+    @pytest.mark.parametrize("app_env", ["staging", "production"])
+    def test_secure_cookies_required_outside_development(self, app_env):
+        from app.core.config import Settings
+
+        with pytest.raises(ValueError, match="COOKIE_SECURE=true"):
+            Settings(
+                APP_ENV=app_env,
+                DATABASE_URL="sqlite:///./security.db",
+                SECRET_KEY="a" * 32,
+                COOKIE_SECURE=False,
+            )
+
+    def test_secure_cookies_may_be_disabled_in_development(self):
+        from app.core.config import Settings
+
+        settings = Settings(
+            APP_ENV="development",
+            DATABASE_URL="sqlite:///./security.db",
+            SECRET_KEY="a" * 32,
+            COOKIE_SECURE=False,
+        )
+        assert settings.COOKIE_SECURE is False
+
+    @pytest.mark.parametrize(
+        ("field", "password"),
+        [
+            ("POSTGRES_PASSWORD", "p@ssword"),
+            ("POSTGRES_PASSWORD", "p:ssword"),
+            ("REDIS_PASSWORD", "red#pass"),
+            ("REDIS_PASSWORD", "red/pass"),
+        ],
+    )
+    def test_infrastructure_passwords_reject_url_reserved_chars(
+        self, field, password
+    ):
+        from app.core.config import Settings
+
+        kwargs = {
+            "APP_ENV": "development",
+            "DATABASE_URL": "sqlite:///./security.db",
+            "SECRET_KEY": "a" * 32,
+            field: password,
+        }
+        with pytest.raises(ValueError, match="letters, digits"):
+            Settings(**kwargs)
+
+    @pytest.mark.parametrize(
+        ("field", "password"),
+        [
+            ("POSTGRES_PASSWORD", "db_password-123"),
+            ("REDIS_PASSWORD", "redis_password-123"),
+        ],
+    )
+    def test_infrastructure_passwords_accept_url_safe_chars(
+        self, field, password
+    ):
+        from app.core.config import Settings
+
+        kwargs = {
+            "APP_ENV": "development",
+            "DATABASE_URL": "sqlite:///./security.db",
+            "SECRET_KEY": "a" * 32,
+            field: password,
+        }
+        assert getattr(Settings(**kwargs), field) == password
 
 
 class TestImmutableIdentity:
