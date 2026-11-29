@@ -16,6 +16,9 @@
 
 name: aetherlab
 
+# POSTGRES_PASSWORD and REDIS_PASSWORD are interpolated into service URLs.
+# Use URL-safe characters only: letters, digits, '-' and '_'.
+# Reserved URL characters are rejected by Settings validation.
 services:
   db:
     image: postgres:17-alpine

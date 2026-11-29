@@ -173,3 +173,39 @@ class TestEmailProviderAbstraction:
             monkeypatch.setattr(settings, "APP_ENV", app_env)
             with pytest.raises(RuntimeError, match="RESEND_API_KEY"):
                 get_email_provider()
+
+    def test_resend_delivery_error_is_not_logged_as_a_verification_token(
+        self, monkeypatch, caplog
+    ):
+        import asyncio
+        import logging
+
+        import httpx
+
+        from app.services.email_provider import (
+            EmailDeliveryError,
+            ResendEmailProvider,
+        )
+
+        class FailingClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def post(self, *args, **kwargs):
+                return httpx.Response(
+                    500,
+                    json={"message": "provider failure"},
+                    request=httpx.Request("POST", "https://api.resend.com/emails"),
+                )
+
+        monkeypatch.setattr(httpx, "AsyncClient", lambda *args, **kwargs: FailingClient())
+        provider = ResendEmailProvider("re_test_key")
+        with caplog.at_level(logging.ERROR, logger="aetherlab.email"):
+            with pytest.raises(EmailDeliveryError, match="Resend error 500"):
+                asyncio.run(
+                    provider.send_verification_email("x@y.z", "raw-secret-token")
+                )
+        assert "raw-secret-token" not in caplog.text

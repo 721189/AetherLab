@@ -33,6 +33,49 @@ class TestSecurityEnvironment:
         )
         assert settings.COOKIE_SECURE is False
 
+    @pytest.mark.parametrize(
+        ("field", "password"),
+        [
+            ("POSTGRES_PASSWORD", "p@ssword"),
+            ("POSTGRES_PASSWORD", "p:ssword"),
+            ("REDIS_PASSWORD", "red#pass"),
+            ("REDIS_PASSWORD", "red/pass"),
+        ],
+    )
+    def test_infrastructure_passwords_reject_url_reserved_chars(
+        self, field, password
+    ):
+        from app.core.config import Settings
+
+        kwargs = {
+            "APP_ENV": "development",
+            "DATABASE_URL": "sqlite:///./security.db",
+            "SECRET_KEY": "a" * 32,
+            field: password,
+        }
+        with pytest.raises(ValueError, match="letters, digits"):
+            Settings(**kwargs)
+
+    @pytest.mark.parametrize(
+        ("field", "password"),
+        [
+            ("POSTGRES_PASSWORD", "db_password-123"),
+            ("REDIS_PASSWORD", "redis_password-123"),
+        ],
+    )
+    def test_infrastructure_passwords_accept_url_safe_chars(
+        self, field, password
+    ):
+        from app.core.config import Settings
+
+        kwargs = {
+            "APP_ENV": "development",
+            "DATABASE_URL": "sqlite:///./security.db",
+            "SECRET_KEY": "a" * 32,
+            field: password,
+        }
+        assert getattr(Settings(**kwargs), field) == password
+
 
 class TestImmutableIdentity:
     def test_jwt_sub_is_user_id_not_email(self, client):

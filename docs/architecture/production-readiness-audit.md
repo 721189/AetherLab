@@ -702,6 +702,9 @@ record for SHA `67ccd3bfc957...`.
   DB and Redis ports are loopback-bound, Redis requires a password, the database
   password is required rather than defaulting to `changeme`, and Flower is
   loopback-bound.
+- Compose passwords are restricted to URL-safe characters (`A-Z`, `a-z`,
+  `0-9`, `-`, `_`) and startup rejects reserved URL characters before any
+  PostgreSQL or Redis URL is assembled.
 - `COOKIE_SECURE=true` is now required for `APP_ENV=staging` and
   `APP_ENV=production`.
 - Console email delivery is fail-closed outside development/testing and no

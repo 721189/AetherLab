@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -21,6 +22,8 @@ class Settings(BaseSettings):
     DATABASE_URL: str
     SECRET_KEY: str
     REDIS_URL: str = "redis://localhost:6379/0"
+    POSTGRES_PASSWORD: str = ""
+    REDIS_PASSWORD: str = ""
 
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
 
@@ -106,6 +109,7 @@ class Settings(BaseSettings):
         self._validate_secret_key()
         self._validate_required_settings()
         self._validate_security_environment()
+        self._validate_infrastructure_passwords()
 
     def _validate_secret_key(self) -> None:
         if len(self.SECRET_KEY) < 32:
@@ -127,6 +131,18 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "COOKIE_SECURE=true is required when APP_ENV=staging "
                     "or APP_ENV=production"
+                )
+
+    def _validate_infrastructure_passwords(self) -> None:
+        url_safe = re.compile(r"^[A-Za-z0-9_-]+$")
+        for name, value in (
+            ("POSTGRES_PASSWORD", self.POSTGRES_PASSWORD),
+            ("REDIS_PASSWORD", self.REDIS_PASSWORD),
+        ):
+            if value and not url_safe.fullmatch(value):
+                raise ValueError(
+                    f"{name} may contain only letters, digits, '-' and '_' "
+                    "because it is interpolated into service URLs"
                 )
 
 
