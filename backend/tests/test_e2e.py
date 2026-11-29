@@ -46,10 +46,10 @@ class TestE2EHealthAndReadiness:
 
     @pytest.mark.e2e
     def test_health_endpoint_reports_database_connectivity(self, client):
-        resp = client.get("/api/v1/health")
+        resp = client.get("/api/v1/health/ready")
         assert resp.status_code == 200
         body = resp.json()
-        assert body == {"status": "ok", "database": "connected"}
+        assert body == {"status": "ready", "database": "connected"}
 
     @pytest.mark.e2e
     def test_health_endpoint_reports_database_failure(self, client, monkeypatch):
@@ -65,9 +65,12 @@ class TestE2EHealthAndReadiness:
             get_db,
             lambda: BrokenSession(),
         )
-        resp = client.get("/api/v1/health")
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "ok", "database": "unavailable"}
+        resp = client.get("/api/v1/health/ready")
+        assert resp.status_code == 503
+        assert resp.json() == {
+            "status": "not_ready",
+            "database": "unavailable",
+        }
 
 
 class TestE2EMonitorLocationWorkflow:
