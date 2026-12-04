@@ -23,9 +23,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.models.environmental_observation import EnvironmentalObservationRecord
+from app.models.monitored_location import MonitoredLocation
 
 # question keyword -> canonical variable(s)
 _VARIABLE_KEYWORDS = {
@@ -190,12 +192,30 @@ class EvidenceBuilder:
 
     POLLUTANTS = ("pm25", "pm10", "no2", "o3", "so2", "co")
 
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, owner_id: int):
         self.db = db
+        self.owner_id = owner_id
+
+    def _visible_observations(self):
+        return (
+            self.db.query(EnvironmentalObservationRecord)
+            .join(
+                MonitoredLocation,
+                EnvironmentalObservationRecord.location_id
+                == MonitoredLocation.id,
+            )
+            .filter(
+                or_(
+                    MonitoredLocation.user_id.is_(None),
+                    MonitoredLocation.user_id == self.owner_id,
+                )
+            )
+        )
 
     def _known_locations(self) -> List[str]:
         rows = (
-            self.db.query(EnvironmentalObservationRecord.location_name)
+            self._visible_observations()
+            .with_entities(EnvironmentalObservationRecord.location_name)
             .distinct()
             .limit(200)
             .all()
@@ -234,7 +254,7 @@ class EvidenceBuilder:
             )
 
         query = (
-            self.db.query(EnvironmentalObservationRecord)
+            self._visible_observations()
             .filter(EnvironmentalObservationRecord.observed_at >= cutoff)
         )
         if plan.location_name:

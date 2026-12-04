@@ -111,15 +111,17 @@ class EnvironmentalService:
     def get_latest_readings(
         self,
         location_name: str,
+        owner_id: int,
         limit: int = 10,
     ) -> list[EnvironmentalReading]:
-        return self.repo.get_latest_by_location(location_name, limit)
+        return self.repo.get_latest_by_location(location_name, owner_id, limit)
 
     def get_historical_readings(
         self,
         location_name: str,
+        owner_id: int,
         hours: int = 24,
     ) -> list[EnvironmentalReading]:
         cutoff = datetime.now() - timedelta(hours=hours)
-        return self.repo.get_by_location_since(location_name, cutoff)
+        return self.repo.get_by_location_since(location_name, cutoff, owner_id)
 

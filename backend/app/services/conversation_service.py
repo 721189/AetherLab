@@ -128,7 +128,12 @@ class ConversationService:
         system_prompt = agent.system_prompt or DEFAULT_SYSTEM_PROMPT
         return model, system_prompt, temperature, max_tokens
 
-    def _grounded_system_prompt(self, content: str, system_prompt: str) -> str:
+    def _grounded_system_prompt(
+        self,
+        content: str,
+        system_prompt: str,
+        owner_id: int,
+    ) -> str:
         """Route the message through the right AI mode (Step 9).
 
         GENERAL_CHAT           -> the plain agent/system prompt, untouched.
@@ -148,7 +153,7 @@ class ConversationService:
             if classify_mode(content) != ENVIRONMENTAL_ANALYSIS:
                 return system_prompt  # generic chat: no evidence machinery
 
-            evidence = EvidenceBuilder(self.db).build(content)
+            evidence = EvidenceBuilder(self.db, owner_id).build(content)
 
             # Unmonitored location: say so, offer supported regions.
             if evidence.location_status == "NOT_FOUND":
@@ -230,7 +235,9 @@ class ConversationService:
         provider = get_llm_provider(model)
         response_text = provider.generate_response(
             messages=messages,
-            system_prompt=self._grounded_system_prompt(content, system_prompt),
+            system_prompt=self._grounded_system_prompt(
+                content, system_prompt, owner_id
+            ),
             temperature=temperature,
             max_tokens=max_tokens,
         )
@@ -320,7 +327,7 @@ class ConversationService:
                 for chunk in provider.stream_response(
                     messages=messages,
                     system_prompt=self._grounded_system_prompt(
-                        content, system_prompt
+                        content, system_prompt, owner_id
                     ),
                     temperature=temperature,
                     max_tokens=max_tokens,
