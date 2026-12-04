@@ -23,6 +23,12 @@ class TestRegistry:
             "openweather", "openaq", "nasa", "copernicus",
         ]
 
+    def test_satellite_registry_rejects_point_observation_providers(self):
+        import pytest
+
+        with pytest.raises(KeyError, match="openweather"):
+            ProviderRegistry.get_satellite("openweather")
+
     def test_unknown_provider_raises(self):
         try:
             ProviderRegistry.get("landsat-fake")
