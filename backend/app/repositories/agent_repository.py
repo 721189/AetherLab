@@ -42,13 +42,15 @@ class AgentRepository:
         self,
         agent_id: int,
         owner_id: int,
+        project_id: int,
     ) -> Optional[Agent]:
-        """Get an agent by ID, verifying ownership via its project."""
+        """Get an agent by ID, verifying owner and URL parent project."""
         return (
             self.db.query(Agent)
             .join(Project)
             .filter(
                 Agent.id == agent_id,
+                Agent.project_id == project_id,
                 Project.owner_id == owner_id,
                 Agent.status != "archived",
             )
@@ -81,10 +83,11 @@ class AgentRepository:
         self,
         agent_id: int,
         owner_id: int,
+        project_id: int,
         **kwargs,
     ) -> Optional[Agent]:
-        """Update an agent, verifying ownership."""
-        agent = self.get_by_id(agent_id, owner_id)
+        """Update an agent, verifying owner and URL parent project."""
+        agent = self.get_by_id(agent_id, owner_id, project_id)
         if not agent:
             return None
 
@@ -96,13 +99,14 @@ class AgentRepository:
         self.db.refresh(agent)
         return agent
 
-    def archive(self, agent_id: int, owner_id: int) -> bool:
+    def archive(self, agent_id: int, owner_id: int, project_id: int) -> bool:
         """Soft-delete an agent by archiving it."""
         agent = (
             self.db.query(Agent)
             .join(Project)
             .filter(
                 Agent.id == agent_id,
+                Agent.project_id == project_id,
                 Project.owner_id == owner_id,
             )
             .first()

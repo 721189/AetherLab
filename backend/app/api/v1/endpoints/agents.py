@@ -81,7 +81,7 @@ def get_agent(
     db: Session = Depends(get_db),
 ):
     service = AgentService(db)
-    agent = service.get_agent(agent_id, current_user.id)
+    agent = service.get_agent(agent_id, current_user.id, project_id)
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
     return agent
@@ -102,7 +102,9 @@ def update_agent(
     db: Session = Depends(get_db),
 ):
     service = AgentService(db)
-    agent = service.update_agent(agent_id, current_user.id, update_data)
+    agent = service.update_agent(
+        agent_id, current_user.id, project_id, update_data
+    )
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
     return agent
@@ -125,7 +127,9 @@ def archive_agent(
     db: Session = Depends(get_db),
 ):
     service = AgentService(db)
-    archived = service.archive_agent(agent_id, current_user.id)
+    archived = service.archive_agent(
+        agent_id, current_user.id, project_id
+    )
     if not archived:
         raise HTTPException(status_code=404, detail="Agent not found")
     return None
